@@ -147,7 +147,7 @@ export class ExcelFormatter {
       const { chatlab, meta: exportMeta } = this.exportService.getExportMeta(sessionId, sessionInfo, isGroup)
       worksheet.getCell(currentRow, 1).value = '导出工具'
       worksheet.getCell(currentRow, 1).font = { name: 'Calibri', bold: true, size: 11 }
-      worksheet.getCell(currentRow, 2).value = chatlab.generator
+      worksheet.getCell(currentRow, 2).value = 'OcuAI'
       worksheet.getCell(currentRow, 2).font = { name: 'Calibri', size: 10 }
 
       worksheet.getCell(currentRow, 3).value = '导出版本'

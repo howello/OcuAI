@@ -87,7 +87,7 @@ export default function AssistantFloatingPage() {
       {status.state === 'idle' ? (
         <button className="reply-surface" aria-label="选择咨询者" title="选择咨询者 · 右键打开菜单 · 拖动调整位置"
           {...dragEvents} onClick={event => { if (!event.detail || !moved.current) openPicker() }}>
-          <AssistantMark size={36} />
+          <AssistantMark size="fill" />
         </button>
       ) : (
         <section className="reply-panel">

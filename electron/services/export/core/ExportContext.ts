@@ -5391,7 +5391,7 @@ export class ExportContext {
 
           appendRow(['会话信息'])
           appendRow(['微信ID', sessionId, '昵称', sessionInfo.displayName || sessionId])
-          appendRow(['导出工具', 'WeFlow', '导出时间', formatTimestamp(Math.floor(Date.now() / 1000))])
+          appendRow(['导出工具', 'OcuAI', '导出时间', formatTimestamp(Math.floor(Date.now() / 1000))])
           appendRow([])
           appendRow(useCompactColumns
             ? ['序号', '时间', '发送者身份', '消息类型', '内容']

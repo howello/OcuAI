@@ -4635,7 +4635,7 @@ app.whenReady().then(async () => {
 
   try {
     tray = new Tray(resolvedTrayIcon)
-    tray.setToolTip('WeFlow')
+    tray.setToolTip('睛灵AI')
     const contextMenu = Menu.buildFromTemplate([
       {
         label: '显示主窗口',

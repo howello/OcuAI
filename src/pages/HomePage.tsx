@@ -23,7 +23,7 @@ function Home() {
   ]
   return (
     <section className="home-page assistant-panel" aria-label="首页">
-      <div className="home-header"><h1>首页</h1><span>WeFlow</span></div>
+      <div className="home-header"><h1>首页</h1><span>OcuAI</span></div>
       <section className="assistant-banner">
         <div>
           <h2>{state?.floating ? '小窗已显示' : '小窗已隐藏'}</h2>
@@ -35,7 +35,7 @@ function Home() {
           </button>
         </div>
         <div className="assistant-illustration" aria-hidden="true">
-          <AssistantMark size={44}/><MousePointer2 size={36} fill="#163f37" color="white" strokeWidth={1.5}/>
+          <AssistantMark size="fill"/><MousePointer2 size={36} fill="#163f37" color="white" strokeWidth={1.5}/>
         </div>
       </section>
       <button className="assistant-model-row" title="打开回复助手设置" onClick={() => navigate('/settings', {

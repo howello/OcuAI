@@ -361,7 +361,7 @@ export class KeyServiceMac {
       return '获取失败：helper 未返回可识别结果，请彻底退出微信后重启电脑再试。'
     }
     if (text.includes('xkey_helper not found')) {
-      return '获取失败：未找到 xkey_helper，请重新安装 WeFlow 后重试。'
+      return '获取失败：未找到 xkey_helper，请重新安装 睛灵AI 后重试。'
     }
     return '自动获取密钥失败：环境可能受限或版本暂未适配，请稍后重试。'
   }
@@ -722,7 +722,7 @@ export class KeyServiceMac {
     }
     if (code === 'SCAN_FAILED') {
       if (!normalizedDetail) {
-        return '内存扫描失败：未匹配到可用特征。可能是当前微信版本更新导致，请升级 WeFlow 后重试。'
+        return '内存扫描失败：未匹配到可用特征。可能是当前微信版本更新导致，请升级 睛灵AI 后重试。'
       }
       if (normalizedDetail.includes('Sink pattern not found')) {
         return '内存扫描失败：未匹配到目标函数特征（Sink pattern not found），当前微信版本可能暂未适配。'

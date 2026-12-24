@@ -36,8 +36,8 @@ function TitleBar({
   return (
     <div className="title-bar">
       <div className="title-brand">
-        {showLogo && <img src="./logo.png" alt="WeFlow" className="title-logo" />}
-        <span className="titles">{title || 'WeFlow'}</span>
+        {showLogo && <img src="./logo.png" alt="睛灵AI" className="title-logo" />}
+        <span className="titles">{title || '睛灵AI'}</span>
         {onToggleSidebar ? (
           <button
             type="button"
