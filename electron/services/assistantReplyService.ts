@@ -1,9 +1,10 @@
 import { splitReplies } from '../../shared/clinic'
 import { AssistantClinic } from './assistantClinic'
-import { consultation, checkChoices } from './assistantConsultation'
+import { consultationWithRecord, checkChoices } from './assistantConsultation'
 import type { AssistantStatus, AssistantTarget } from '../../shared/assistant'
 import type { ConfigService } from './config'
-import { type AssistantChats, type ChatProbe, type ChatPerson, comparePosition, fetchPicker, publicPerson, forModel, getReplyContext } from './assistantContextService'
+import { type AssistantChats, type ChatProbe, type ChatPerson, fetchPicker, publicPerson, forModel, getReplyContext, lastIncoming } from './assistantContextService'
+import type { IncomingDraft } from './assistantInbox'
 import type { AssistantMemory } from './assistantMemory'
 import { AssistantError, readAssistantModel, streamReply } from './assistantStreamService'
 
@@ -29,7 +30,7 @@ export class AssistantReplyService {
   private sequence = 0
   private selectedKey?: string
   private picker?: { account: string; people: ChatPerson[] }
-  private ready?: { requestId: number; choices: string[]; account: string; target: AssistantTarget }
+  private ready?: { requestId: number; choices: string[]; account: string; target: AssistantTarget; automatic?: IncomingDraft }
 
   constructor(
     private readonly config: ConfigService,
@@ -81,9 +82,26 @@ export class AssistantReplyService {
     if (key === this.selectedKey) this.cancel()
   }
 
-  copyChoice(requestId: number, index: number) {
+  private async stillIncoming(job: IncomingDraft) {
+    if (!job.valid() || !this.unlocked || !this.useChatHistory) return false
+    try {
+      const page = await this.chats.getLatestMessages(job.person.sessionId, 5)
+      return job.valid() && page.success && lastIncoming(page.messages || [], job.person.sessionId)?.token === job.token
+    } catch { return false }
+  }
+
+  async copyChoice(requestId: number, index: number) {
     const pending = this.ready
     if (!pending || pending.requestId !== requestId || !Number.isInteger(index) || index < 0 || index >= 3) return
+    if (pending.automatic) {
+      const current = await this.stillIncoming(pending.automatic)
+      if (this.ready !== pending) return
+      if (!current) {
+        this.ready = undefined
+        this.output.status({ state: 'error', message: '消息已变化或暂时无法核对，请重新选择联系人。' })
+        return
+      }
+    }
     this.ready = undefined
     if (!this.unlocked || this.config.getMyWxidCleaned() !== pending.account ||
       (pending.target.source !== 'general' && !this.useChatHistory)) {
@@ -132,7 +150,11 @@ export class AssistantReplyService {
     }
   }
 
-  async generate(key = '') {
+  async generate(key = '', automatic?: IncomingDraft) {
+    if (automatic && (!automatic.valid() || !this.useChatHistory || automatic.person.key !== key)) {
+      this.cancel()
+      return
+    }
     this.active?.abort()
     this.selectedKey = undefined
     this.ready = undefined
@@ -144,14 +166,15 @@ export class AssistantReplyService {
     try {
       if (!this.unlocked) throw new AssistantError('请先在主窗口解锁。')
       const model = readAssistantModel(this.config)
-      if (!model.apiBaseUrl || !model.apiKey) throw new AssistantError('请先在助手设置中配置模型。')
+      if (!model.apiBaseUrl || !model.apiKey) throw new AssistantError('请先在「设置 → AI 设置 → 基础配置」中配置模型。')
       const account = this.config.getMyWxidCleaned()
       const useHistory = this.useChatHistory
+      if (automatic) this.picker = { account, people: [automatic.person] }
       const selected = this.picker?.account === account ? this.picker.people.find(person => person.key === key) : undefined
       if ((useHistory && !selected) || (!useHistory && key)) throw new AssistantError('请重新选择咨询者。')
       this.selectedKey = selected?.key
       const valid = () => this.unlocked && this.config.getMyWxidCleaned() === account && this.useChatHistory === useHistory
-      const current = () => this.active === job && valid()
+      const current = () => this.active === job && valid() && (!automatic || automatic.valid())
       timer = setTimeout(() => {
         if (this.active !== job) return
         this.active = undefined
@@ -159,18 +182,16 @@ export class AssistantReplyService {
         this.output.status({ state: 'error', message: '生成超时，请稍后重试。' })
       }, model.timeoutMs)
 
-      const conversation = selected ? await getReplyContext(this.chats, account, job.signal, selected) : undefined
+      const conversation = selected ? await getReplyContext(this.chats, account, job.signal, selected, current) : undefined
       if (!current()) throw new AssistantError('账号或设置已更改，请重试。')
+      if (automatic && conversation?.incoming?.token !== automatic.token) { this.cancel(); return }
       const record = conversation ? await this.memory?.read(account, conversation.sessionId) : undefined
       if (!current()) throw new AssistantError('账号或设置已更改，请重试。')
       const messages = conversation?.messages || []
-      const policy = consultation(this.clinic.snapshot(account), messages, new Date(), record?.quotes,
-        record ? {
-          previous: record.fields?.stage, locked: record.locked?.includes('stage'), optOut: record.optOut,
-          updates: record.fields?.stage ? messages.filter(m => comparePosition(m, record.through) > 0) : messages
-        } : undefined)
+      const policy = consultationWithRecord(this.clinic.snapshot(account), messages, record)
       target = {
-        source: conversation ? 'selected' : 'general', name: conversation?.name || '通用回复', hasMemory: !!record,
+        source: conversation ? 'selected' : 'general', autoKey: automatic?.person.key,
+        name: conversation ? [conversation.name, conversation.hint].filter(Boolean).join(' · ') : '通用回复', hasMemory: !!record,
         stage: conversation ? policy.stage : undefined, stageLocked: policy.stageLocked, price: policy.price, warning: policy.warning
       }
       const context = conversation ? JSON.stringify({
@@ -184,14 +205,19 @@ export class AssistantReplyService {
       if (!current()) throw new AssistantError('账号或设置已更改，请重试。')
       const choices = parseChoices(text)
       checkChoices(choices, policy)
+      if (automatic && !(await this.stillIncoming(automatic))) {
+        if (this.active === job) this.cancel()
+        return
+      }
+      if (!current()) return
       const requestId = ++this.sequence
-      this.ready = { requestId, choices, account, target }
+      this.ready = { requestId, choices, account, target, automatic }
       this.output.status({ state: 'ready', requestId, choices, target })
       // 首次生成不等摘要。收起候选不会中断后台更新，账号、锁定或设置变化则会取消。
       if (conversation) {
         try { this.clinic.updateSample(account, conversation.key, conversation.messages) } catch { /* 统计写入失败不影响候选 */ }
       }
-      if (conversation && record !== null) {
+      if (!automatic && conversation && record !== null) {
         void this.memory?.schedule(this.chats, account, conversation.sessionId, model, valid)
       }
     } catch (error) {

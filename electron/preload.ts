@@ -14,6 +14,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getState: () => ipcRenderer.invoke('assistant:getState'),
     setRecentCount: count => ipcRenderer.invoke('assistant:setRecentCount', count),
     getClinic: () => ipcRenderer.invoke('assistant:getClinic'),
+    parseImport: (scope, mode, text) => ipcRenderer.invoke('assistant:parseImport', scope, mode, text),
+    cancelImport: () => ipcRenderer.send('assistant:cancelImport'),
+    onImportProgress: callback => {
+      const listener = (_: unknown, progress: { part: number; total: number }) => callback(progress)
+      ipcRenderer.on('assistant:importProgress', listener)
+      return () => ipcRenderer.removeListener('assistant:importProgress', listener)
+    },
+    getLearningSamples: (scope, key) => ipcRenderer.invoke('assistant:getLearningSamples', scope, key),
+    recommendPhrases: (scope, key) => ipcRenderer.invoke('assistant:recommendPhrases', scope, key),
+    copyPhrase: (scope, request) => ipcRenderer.invoke('assistant:copyPhrase', scope, request),
+    cancelPhrases: () => ipcRenderer.send('assistant:cancelPhrases'),
     changeClinic: (scope, revision, change) => ipcRenderer.invoke('assistant:changeClinic', scope, revision, change),
     getPeople: scope => ipcRenderer.invoke('assistant:getPeople', scope),
     getProfile: (scope, key) => ipcRenderer.invoke('assistant:getProfile', scope, key),

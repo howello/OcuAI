@@ -1,4 +1,12 @@
-export const knowledgeKinds = ['常见问答', '价格', '术式科普', '接待流程', '医院规范', '优秀案例'] as const
+export const knowledgeKinds = ['常见问答', '价格', '术式科普', '接待流程', '医院规范', '优秀案例', '常用话术'] as const
+export type ClinicExample = {
+  stage: ConsultationStage | ''
+  question: string
+  reply: string
+  followUp: string
+  invitation: string
+  conditions: string
+}
 export type KnowledgeItem = {
   id: string
   kind: typeof knowledgeKinds[number]
@@ -11,20 +19,52 @@ export type KnowledgeItem = {
   approved: boolean
   amount: string
   version: number
+  example?: ClinicExample
+  stage?: ConsultationStage | ''
 }
+export type ClinicAccess = { restricted: boolean; canManage: boolean }
+export type ImportMode = 'knowledge' | 'phrases'
+export type ImportResult = { items: KnowledgeItem[]; duplicates: number } | { error: string }
+export const importLimit = 60000
+export const importItemLimit = 300
+export function importIdentity(item: KnowledgeItem) {
+  return JSON.stringify([item.kind, item.kind === '常用话术' ? '' : item.title, item.branch, item.stage || '',
+    item.start, item.end, item.amount, item.body.replace(/\s+/g, ''), item.example]).normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+}
+export type PhraseChoice = { id: string; version: number; title: string; body: string; reason: string }
+export type PhraseResult = {
+  stage: ConsultationStage; fingerprint: string; choices: PhraseChoice[]; notice?: string
+}
+export type PhraseCopy = { id: string; version: number; revision: number; key?: string; fingerprint?: string }
 
+export const defaultSchedule = { enabled: false, expressionDays: 1, strategyDays: 7, rebuildDays: 30 }
+export type LearningSchedule = typeof defaultSchedule
+export type LearningStatus = {
+  revision: number; learnedAt: number; strategyAt: number; rebuiltAt: number; schedule: LearningSchedule
+}
+export type LearningChoice = 'prefer' | 'ignore' | 'auto'
+export type LearningSample = {
+  token: string; time: number; text: string; stage?: ConsultationStage; choice: LearningChoice
+}
 export type AgentPreferences = { tone: string; habits: string; avoid: string; excluded: string[] }
 export type StyleStats = { count: number; chars: number; question: number; formal: number; emoji: number
   friendly: number; paragraph: number; invite: number; reassure: number; follow: number }
 export type StageStats = Pick<StyleStats, 'count' | 'question' | 'invite' | 'reassure' | 'follow'>
-export type ClinicSettings = {
-  scope: string; revision: number; knowledge: KnowledgeItem[]; preferences: AgentPreferences
-  stats: StyleStats; byStage: Record<string, StageStats>; sampled: number; learnedAt: number
+export type ClinicSettings = LearningStatus & {
+  access: ClinicAccess
+  scope: string; knowledge: KnowledgeItem[]; preferences: AgentPreferences
+  stats: StyleStats; preferred: StyleStats; byStage: Record<string, StageStats>; sampled: number
 }
 export type ClinicChange =
+  | { action: 'import'; mode: ImportMode; items: KnowledgeItem[] }
+  | { action: 'autoDraft'; enabled: boolean }
   | { action: 'save'; item: KnowledgeItem }
   | { action: 'delete'; id: string }
   | { action: 'style'; preferences: AgentPreferences }
+  | { action: 'schedule'; schedule: LearningSchedule }
+  | { action: 'access'; restricted: boolean }
+  | { action: 'clearFeedback'; key: string }
+  | { action: 'feedback'; key: string; token: string; choice: LearningChoice }
   | { action: 'learn' | 'resetStyle' }
 
 export type Person = { key: string; name: string; last: number; hint?: string; active?: boolean }

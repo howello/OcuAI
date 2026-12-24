@@ -4,7 +4,7 @@ import type { chatService, ChatSession, ContactInfo, Message } from './chatServi
 import { AssistantError } from './assistantStreamService'
 
 export type AssistantChats = Pick<typeof chatService, 'getSessions' | 'getLatestMessages'>
-  & Partial<Pick<typeof chatService, 'getContacts' | 'getMessagesByOffsetStable'>>
+  & Partial<Pick<typeof chatService, 'getContacts' | 'getMessagesByOffsetStable' | 'addDbMonitorListener'>>
 export type ChatProbe = (signal: AbortSignal) => Promise<string[]>
 export type TextMessage = {
   time: number
@@ -110,11 +110,24 @@ export function forModel(messages: TextMessage[]) {
   return messages.map(({ time, speaker, text }) => ({ time: new Date(time * 1000).toLocaleString('zh-CN'), speaker, text }))
 }
 
-export async function getReplyContext(chats: AssistantChats, account: string, signal: AbortSignal, selected: ChatPerson) {
+export function lastIncoming(messages: Message[], sessionId: string) {
+  const last = messages.filter(m => !('sessionId' in m) || !m.sessionId || m.sessionId === sessionId)
+    .sort((a, b) => b.createTime - a.createTime || b.sortSeq - a.sortSeq || b.localId - a.localId)[0]
+  if (!last || last.isSend !== 0 || last.localType !== 1 || !last.parsedContent?.trim() ||
+    /^(我通过了你的朋友验证|以上是打招呼|对方撤回了一条消息)/.test(last.parsedContent)) return undefined
+  const row = textMessages([last], sessionId)[0]
+  return row && { time: row.time, token: accountKey(JSON.stringify([sessionId, row, last.parsedContent])) }
+}
+
+export async function getReplyContext(chats: AssistantChats, account: string, signal: AbortSignal,
+  selected: ChatPerson | string, valid: () => boolean = () => true) {
   // 用户点选后重新检查本账号的私聊列表。会话消失时不回退到其他人。
   if (!selected || !account) throw new AssistantError('请先选择咨询者。')
-  const confirmed = (await fetchPeople(chats, account, signal)).find(p => p.key === selected.key)
-  if (!confirmed || confirmed.sessionId !== selected.sessionId) throw new AssistantError('会话已变化，请重新选择。')
+  const key = typeof selected === 'string' ? selected : selected.key
+  const confirmed = (await fetchPeople(chats, account, signal)).find(p => p.key === key)
+  if (!valid() || !confirmed || (typeof selected !== 'string' && confirmed.sessionId !== selected.sessionId)) {
+    throw new AssistantError('会话已变化，请重新选择。')
+  }
   const latest = await chats.getLatestMessages(confirmed.sessionId, 50)
   signal.throwIfAborted()
   if (!latest.success) throw new AssistantError('无法读取该私聊的消息。')
@@ -126,5 +139,5 @@ export async function getReplyContext(chats: AssistantChats, account: string, si
   const messages = textMessages(rows, confirmed.sessionId)
   const recent = messages.slice(-20)
   if (!recent.length) throw new AssistantError('这段私聊近期没有可用的文字消息。')
-  return { ...confirmed, recent, messages }
+  return { ...confirmed, recent, messages, incoming: lastIncoming(rows, confirmed.sessionId) }
 }

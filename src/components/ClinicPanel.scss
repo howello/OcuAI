@@ -1,5 +1,5 @@
 .assistant-panel {
-  .clinic-count, .clinic {
+  .clinic {
     input:not([type=checkbox]), select, textarea {
       width: 100%;
       min-width: 0;
@@ -15,14 +15,6 @@
     textarea { resize: vertical; line-height: 1.6; }
     input[type=checkbox] { accent-color: var(--primary); }
     .assistant-primary { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; }
-  }
-  .clinic-count {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
-    font-size: 13px;
-    input[type=number] { margin-left: 12px; padding: 7px 10px; width: 80px; }
-    span { color: var(--text-secondary); }
-  }
-  .clinic {
     font-size: 14px;
     padding-bottom: 30px;
     .clinic-message { color: var(--reply-accent); padding: 9px 14px; background: var(--reply-soft); border-radius: 9px; margin-bottom: 14px; }
@@ -34,9 +26,9 @@
     .clinic-row { margin-bottom: 14px; }
     .clinic-row > span { color: var(--text-secondary); font-size: 12px; }
     .clinic-filter {
-      margin: 22px 0 9px;
+      margin: 22px 0 9px; flex-wrap: wrap;
       select { width: 144px; }
-      label { position: relative; flex: 1; }
+      label { position: relative; flex: 1 1 190px; }
       svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--text-secondary); }
       input { padding-left: 34px; }
     }
@@ -56,6 +48,35 @@
       span { font-size: 12px; color: var(--text-secondary); }
       .enabled { color: var(--reply-accent); background: var(--reply-soft); border-radius: 8px; padding: 4px 7px; }
     }
+    fieldset.clinic-form { margin: 0; padding: 0; border: 0; min-width: 0; }
+    .clinic-tools, .clinic-import button {
+      display: inline-flex; gap: 8px; align-items: center; flex-shrink: 0;
+    }
+    .clinic-tools > button:first-child, .clinic-import .clinic-reference button {
+      border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; font-size: 13px;
+      color: var(--reply-accent); background: var(--bg-primary);
+    }
+    .clinic-import {
+      .clinic-row { margin: 0; }
+      .clinic-actions span { margin-right: auto; color: var(--text-secondary); }
+      .import-rows { max-height: 54vh; overflow-y: auto; }
+      .import-row { display: flex; align-items: baseline; gap: 12px; padding: 10px 8px; border-bottom: 1px solid var(--border-color); }
+      details { min-width: 0; flex: 1; }
+      summary { overflow-wrap: anywhere; margin: 0; }
+      summary p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      details[open] summary { margin-bottom: 12px; }
+      details[open] summary p { display: none; }
+      em, [role=alert] { color: #c04f36; font-style: normal; }
+    }
+    .phrase-row {
+      padding: 18px 0 8px;
+      border-bottom: 1px solid var(--border-color);
+      .clinic-row { flex-wrap: wrap; margin-bottom: 8px; gap: 6px; }
+      h2 { font-size: 15px; overflow-wrap: anywhere; }
+      p { color: var(--text-primary); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .clinic-actions small { margin-right: auto; }
+      button { display: inline-flex; align-items: center; gap: 5px; }
+    }
     .clinic-form {
       display: grid; gap: 16px;
       label { display: grid; gap: 7px; }
@@ -66,8 +87,27 @@
       .clinic-exclude label { padding: 6px 2px; }
     }
     .clinic-actions {
-      justify-content: flex-end; padding-block: 10px;
+      justify-content: flex-end; padding-block: 10px; flex-wrap: wrap;
       .clinic-delete { display: flex; margin-right: auto; color: #c04f36; gap: 6px; align-items: center; }
+    }
+    .clinic-review {
+      border-block: 1px solid var(--border-color);
+      padding: 10px 0 4px;
+      summary { font-weight: 600; }
+      > label, .clinic-row, .clinic-form { margin-block: 14px; }
+      button:not(.assistant-primary) { color: var(--reply-accent); }
+    }
+    .clinic-samples {
+      max-height: 420px;
+      overflow: auto;
+      article { padding: 14px 8px; border-top: 1px solid var(--border-color); }
+      article > div { display: flex; gap: 8px 16px; flex-wrap: wrap; }
+      button { font-size: 13px; padding: 3px 0; }
+      button:hover { text-decoration: underline; }
+    }
+    .clinic-reference { padding: 14px; border-radius: 10px; background: var(--reply-soft); }
+    .clinic-reference p, .clinic-samples p {
+      color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; margin: 7px 0;
     }
     .clinic-metrics {
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;

@@ -6,7 +6,10 @@ import type { AssistantPoint, AssistantState, AssistantTab } from '../shared/ass
 import type { ConfigService } from './services/config'
 import { accountKey, fetchPeople, publicPerson, type AssistantChats, type ChatProbe } from './services/assistantContextService'
 import { AssistantClinic } from './services/assistantClinic'
-import type { ClinicChange, ProfileEdit } from '../shared/clinic'
+import type { ClinicChange, ImportMode, PhraseCopy, ProfileEdit } from '../shared/clinic'
+import { AssistantImport } from './services/assistantImport'
+import { AssistantInbox } from './services/assistantInbox'
+import { AssistantPhrases } from './services/assistantPhrases'
 import { AssistantReplyService } from './services/assistantReplyService'
 import { readAssistantModel, usesThinkingFallback } from './services/assistantStreamService'
 import { FloatingWindow } from './windows/floatingWindow'
@@ -25,18 +28,23 @@ interface AssistantOptions {
 
 export function registerAssistant({ config, chats, mainWindow, onboardingWindow, navigateMain, copy, probe, memoryStore, clinicStore }: AssistantOptions) {
   const refresh = () => {
+    void inbox.sync()
     const win = mainWindow()
     if (win && !win.isDestroyed()) win.webContents.send('assistant:stateChange')
   }
-  const floating = new FloatingWindow(config, hideFloating, refresh, () => replies.cancel())
+  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.cancel() })
   let collapse: ReturnType<typeof setTimeout> | undefined
 
   const clinic = clinicStore ?? new AssistantClinic(join(app.getPath('userData'), 'assistant-clinic'))
+  const importer = new AssistantImport()
   const memory = new AssistantMemory(memoryStore ?? localMemoryStore(join(app.getPath('userData'), 'assistant-memory'), safeStorage), refresh)
+  const writeText = copy ?? ((text: string) => clipboard.writeText(text))
+  const phrases = new AssistantPhrases(clinic, chats, memory, writeText)
   const replies = new AssistantReplyService(config, chats, {
-    copy: copy ?? (text => clipboard.writeText(text)),
+    copy: writeText,
     delta: text => floating.win?.webContents.send('assistant:stream', text),
     status: status => {
+      inbox.status(status.state)
       clearTimeout(collapse)
       floating.resizeFor(status.state, 'target' in status && !!status.target?.price)
       floating.win?.webContents.send('assistant:status', status)
@@ -48,6 +56,15 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
       }
     }
   }, probe ?? readChatWindow, memory, clinic)
+  const account = () => config.getMyWxidCleaned() || ''
+  const inbox: AssistantInbox = new AssistantInbox(chats, () => {
+    if (!replies.unlocked || !replies.useChatHistory || !floating.win || floating.win.isDestroyed() || !floating.win.isVisible()) return ''
+    const owner = account()
+    if (!clinic.autoDraftEnabled(owner)) return ''
+    const model = readAssistantModel(config)
+    return model.apiBaseUrl && model.apiKey ? owner : ''
+  }, incoming => replies.generate(incoming.person.key, incoming), () => replies.cancel(),
+  count => floating.win?.webContents.send('assistant:waiting', count))
 
   function showFloating() {
     config.set('assistantFloatingEnabled', true)
@@ -55,27 +72,34 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   }
 
   function hideFloating() {
+    inbox.stop()
     replies.cancel()
     config.set('assistantFloatingEnabled', false)
     floating.win?.hide()
     refresh()
   }
 
-  function open(tab: AssistantTab = 'overview') {
-    navigateMain('/home?assistant=' + tab)
+  function open(tab?: AssistantTab) {
+    navigateMain(tab ? '/home?assistant=' + tab : '/home')
+  }
+
+  function openSettings() {
+    navigateMain('/settings?tab=replyAssistant')
   }
 
   function getState(): AssistantState {
     const unlocked = replies.unlocked
     const model = unlocked ? readAssistantModel(config) : null
     return {
-      version: app.getVersion(),
       model: model?.model ?? '',
       configured: !!(model?.apiBaseUrl && model.apiKey),
       unlocked,
       floating: !!floating.win?.isVisible(),
       chatAvailable: replies.chatAvailable,
       useChatHistory: replies.useChatHistory,
+      autoDraft: unlocked && clinic.autoDraftEnabled(account()),
+      learning: unlocked && replies.chatAvailable && account() ? clinic.learningStatus(account()) : undefined,
+      clinicAccess: unlocked && replies.chatAvailable && account() ? clinic.access(account()) : undefined,
       recentCount: replies.recentCount,
       accountScope: unlocked ? accountKey(config.getMyWxidCleaned() || '') : '',
       memoryState: memory.state,
@@ -93,7 +117,7 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     { label: '话术列表', click: () => open('phrases') },
     { label: '推荐话术', click: () => open('recommend') },
     { type: 'separator' },
-    { label: '设置', click: () => open('settings') },
+    { label: '设置', click: openSettings },
     { label: '隐藏小窗', click: hideFloating },
     { label: '退出', click: () => app.quit() }
   ])
@@ -107,19 +131,47 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     if (isFloating(event) && floating.win?.isVisible()) void replies.openContacts()
   })
   ipcMain.handle('assistant:generate', (event, key: string) => {
-    if (isFloating(event) && floating.win?.isVisible() && typeof key === 'string') void replies.generate(key)
+    if (isFloating(event) && floating.win?.isVisible() && typeof key === 'string') {
+      inbox.manual(key)
+      void replies.generate(key)
+    }
   })
-  const account = () => config.getMyWxidCleaned() || ''
+  let learningTimer: ReturnType<typeof setInterval> | undefined
+  function checkLearning() {
+    if (!replies.unlocked || !replies.useChatHistory) return
+    const owner = account()
+    const valid = () => !!learningTimer && replies.unlocked && replies.useChatHistory && owner === account()
+    void clinic.runDue(owner, chats, valid).then(changed => {
+      if (changed && valid()) refresh()
+    }).catch(() => { /* 锁定、数据暂不可用或任务中断，保留原有统计，下一轮重试。 */ })
+  }
   const allowed = (event: IpcMainInvokeEvent, scope: string) =>
     isMain(event) && replies.unlocked && accountKey(account()) === scope
   ipcMain.handle('assistant:getClinic', event => {
     if (!isMain(event) || !replies.unlocked) return null
     try { return clinic.snapshot(account()) } catch { return null }
   })
+  ipcMain.handle('assistant:parseImport', async (event, scope: string, mode: ImportMode, text: string) => {
+    const valid = () => allowed(event, scope) && clinic.access(account()).canManage
+    if (!valid()) return { error: '请先解锁并核对资料管理权限。' }
+    try {
+      return await importer.parse(readAssistantModel(config), mode, text, clinic.snapshot(account()).knowledge,
+        valid, (part, total) => {
+          if (valid()) event.sender.send('assistant:importProgress', { part, total })
+        })
+    } catch { return { error: '无法读取本机资料或模型设置。' } }
+  })
+  ipcMain.on('assistant:cancelImport', event => { if (isMain(event)) importer.cancel() })
   ipcMain.handle('assistant:changeClinic', async (event, scope: string, revision: number, change: ClinicChange) => {
     if (!allowed(event, scope) || !change) return null
-    const valid = () => allowed(event, scope) && (change.action !== 'learn' || replies.useChatHistory)
+    if ((change.action === 'access' || change.action === 'autoDraft') && !replies.chatAvailable) return null
+    const needsHistory = change.action === 'learn' || change.action === 'feedback' || change.action === 'clearFeedback'
+      || (change.action === 'schedule' && change.schedule?.enabled)
+      || (change.action === 'autoDraft' && change.enabled)
+    const valid = () => allowed(event, scope) && (!needsHistory || replies.useChatHistory)
     if (!valid()) return null
+    importer.cancel()
+    phrases.cancel()
     replies.reset()
     try {
       const updated = await clinic.change(account(), revision, change, chats, valid)
@@ -134,6 +186,25 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
       return allowed(event, scope) && replies.useChatHistory ? list.map(publicPerson) : []
     } catch { return [] }
   })
+  ipcMain.handle('assistant:getLearningSamples', async (event, scope: string, key: string) => {
+    const valid = () => allowed(event, scope) && replies.useChatHistory
+    if (!valid()) return null
+    try {
+      const samples = await clinic.learningSamples(account(), key, chats, valid)
+      return valid() ? samples : null
+    } catch { return null }
+  })
+  ipcMain.handle('assistant:recommendPhrases', (event, scope: string, key: string) => {
+    const valid = () => allowed(event, scope) && replies.useChatHistory
+    if (!valid() || typeof key !== 'string') return null
+    return phrases.recommend(account(), key, valid)
+  })
+  ipcMain.handle('assistant:copyPhrase', async (event, scope: string, request: PhraseCopy) => {
+    const valid = () => allowed(event, scope) && (request?.key === undefined || replies.useChatHistory)
+    if (!valid()) return false
+    try { return await phrases.copy(account(), request, valid) } catch { return false }
+  })
+  ipcMain.on('assistant:cancelPhrases', event => { if (isMain(event)) phrases.cancel() })
   const accessProfile = async (event: IpcMainInvokeEvent, scope: string, key: string,
     action: { type: 'read' } | { type: 'edit'; profile: ProfileEdit } | { type: 'source'; revision: string; index: number }) => {
     const valid = () => allowed(event, scope) && replies.useChatHistory
@@ -169,15 +240,16 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     return getState()
   })
   ipcMain.handle('assistant:copyChoice', (event, requestId: number, index: number) => {
-    if (isFloating(event) && floating.win?.isVisible()) replies.copyChoice(requestId, index)
+    if (isFloating(event) && floating.win?.isVisible()) return replies.copyChoice(requestId, index)
   })
   ipcMain.handle('assistant:openSettings', event => {
     if (!isFloating(event)) return
     replies.cancel()
-    open('settings')
+    openSettings()
   })
   ipcMain.on('assistant:setLocked', (event, locked: boolean) => {
     if (isMain(event) && typeof locked === 'boolean') {
+      if (locked) { phrases.cancel(); importer.cancel() }
       replies.setLocked(locked)
       refresh()
     }
@@ -186,6 +258,7 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     if (!allowed(event, scope)) return false
     const account = config.getMyWxidCleaned()
     if (!account) return false
+    phrases.cancel()
     replies.cancel()
     return memory.clear(account)
   })
@@ -196,8 +269,10 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   ipcMain.handle('assistant:open', event => {
     if (from(event, onboardingWindow())) {
       // 在主窗口打开助手，保留配置向导和用户原有的聊天偏好。
+      phrases.cancel()
       replies.setGeneralOnly(true)
-      open(getState().configured ? 'overview' : 'settings')
+      if (getState().configured) open()
+      else openSettings()
       refresh()
       return
     }
@@ -215,6 +290,7 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   ipcMain.handle('assistant:setUseChatHistory', (event, enabled: boolean) => {
     if (!isMain(event)) return
     if (replies.unlocked && replies.chatAvailable) {
+      phrases.cancel()
       replies.reset()
       config.set('assistantUseChatHistory', enabled === true)
       refresh()
@@ -226,16 +302,27 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     open, showFloating,
     restore() {
       replies.setGeneralOnly(false)
+      learningTimer ??= setInterval(checkLearning, 15 * 60 * 1000)
+      learningTimer.unref()
+      checkLearning()
       if (config.get('assistantFloatingEnabled')) floating.show()
       refresh()
     },
     configChanged(key: string) {
       if (/^(aiModelApi|aiInsightApi|myWxid|dbPath|onboardingDone|assistantUseChatHistory|clear)/.test(key)) {
+        inbox.stop()
+        importer.cancel()
+        phrases.cancel()
         replies.reset()
         refresh()
       }
     },
     destroy() {
+      inbox.stop()
+      importer.cancel()
+      clearInterval(learningTimer)
+      learningTimer = undefined
+      phrases.cancel()
       replies.reset()
       floating.win?.destroy()
     }

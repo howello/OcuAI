@@ -1,22 +1,26 @@
-import type { ClinicSettings, ClinicChange, CustomerProfile, ProfileEdit, Person, PriceNotice } from './clinic'
-export type AssistantTab = 'overview' | 'profile' | 'phrases' | 'recommend' | 'tags' | 'settings' | 'about' | 'knowledge' | 'style'
+import type { ClinicSettings, ClinicChange, CustomerProfile, ProfileEdit, Person, PriceNotice, LearningSample, LearningStatus, ClinicAccess, PhraseCopy, PhraseResult } from './clinic'
+import type { ImportMode, ImportResult } from './clinic'
+export type AssistantTab = 'profile' | 'phrases' | 'recommend' | 'tags' | 'knowledge' | 'style'
 export type AssistantPoint = { x: number; y: number }
 export type AssistantState = {
-  version: string
   model: string
   configured: boolean
   unlocked: boolean
   floating: boolean
   chatAvailable: boolean
   useChatHistory: boolean
+  autoDraft: boolean
   recentCount: number
   accountScope: string
   memoryState: 'idle' | 'updating' | 'saved' | 'failed'
   thinkingFallback: boolean
+  learning?: LearningStatus
+  clinicAccess?: ClinicAccess
 }
 
 export type AssistantTarget = {
   source: 'selected' | 'general'
+  autoKey?: string
   stage?: string
   stageLocked?: boolean
   price?: PriceNotice
@@ -45,6 +49,7 @@ export interface FloatingAssistantBridge {
   setFloatingBounds(position: AssistantPoint): void
   onStream(callback: (delta: string) => void): () => void
   onStatus(callback: (status: AssistantStatus) => void): () => void
+  onWaiting(callback: (count: number) => void): () => void
 }
 
 export interface AssistantBridge {
@@ -55,7 +60,14 @@ export interface AssistantBridge {
   setRecentCount(count: number): Promise<AssistantState>
   getClinic(): Promise<ClinicSettings | null>
   changeClinic(scope: string, revision: number, change: ClinicChange): Promise<ClinicSettings | null>
+  parseImport(scope: string, mode: ImportMode, text: string): Promise<ImportResult>
+  cancelImport(): void
+  onImportProgress(callback: (progress: { part: number; total: number }) => void): () => void
   getPeople(scope: string): Promise<Person[]>
+  getLearningSamples(scope: string, key: string): Promise<LearningSample[] | null>
+  recommendPhrases(scope: string, key: string): Promise<PhraseResult | null>
+  copyPhrase(scope: string, request: PhraseCopy): Promise<boolean>
+  cancelPhrases(): void
   getProfile(scope: string, key: string): Promise<CustomerProfile | null>
   saveProfile(scope: string, key: string, profile: ProfileEdit): Promise<CustomerProfile | null>
   profileSource(scope: string, key: string, revision: string, index: number): Promise<string | null>

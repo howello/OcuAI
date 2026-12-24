@@ -2,7 +2,8 @@ import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import type { ConfigService } from './config'
 
-import { replyPrompt, summaryPrompt } from '../prompts/assistant'
+import { importPrompt, replyPrompt, summaryPrompt } from '../prompts/assistant'
+import { maskModelContext } from '../../shared/assistantPrivacy'
 
 export function readAssistantModel(config: ConfigService) {
   const apiBaseUrl = (config.get('aiModelApiBaseUrl') || config.get('aiInsightApiBaseUrl') || '').trim().replace(/\/+$/, '')
@@ -25,14 +26,18 @@ export const usesThinkingFallback = (model: Model) => noThinkingOptions.has(mode
 // 只把预先定义的提示交给界面。网络错误和服务端响应可能含有密钥或聊天正文。
 export class AssistantError extends Error {}
 
-async function requestStream(url: URL, model: Model, context: string, thinkingOptions: boolean, signal: AbortSignal, summary: boolean) {
+type Purpose = 'reply' | 'summary' | 'knowledge' | 'phrases'
+async function requestStream(url: URL, model: Model, context: string, thinkingOptions: boolean, signal: AbortSignal, purpose: Purpose) {
+  const importing = purpose === 'knowledge' || purpose === 'phrases'
+  const summary = purpose === 'summary'
   const body = JSON.stringify({
     model: model.model,
     messages: [
-      { role: 'system', content: summary ? summaryPrompt : replyPrompt },
+      { role: 'system', content: importing ? importPrompt(purpose === 'phrases') : summary ? summaryPrompt : replyPrompt },
       { role: 'user', content: context || '请写三条通用回复。' }
     ],
-    stream: true, temperature: summary ? 0.2 : model.temperature, max_tokens: summary ? model.summaryTokens : model.maxTokens,
+    stream: true, temperature: importing ? 0.1 : summary ? 0.2 : model.temperature,
+    max_tokens: importing ? 4096 : summary ? model.summaryTokens : model.maxTokens,
     ...(thinkingOptions && { thinking: { type: 'disabled' }, enable_thinking: false })
   })
   return new Promise<IncomingMessage>((resolve, reject) => {
@@ -102,7 +107,7 @@ async function* dataEvents(response: IncomingMessage) {
   if (data.trim()) yield data.trim()
 }
 
-async function readReply(response: IncomingMessage, onDelta: (text: string) => void) {
+async function readReply(response: IncomingMessage, onDelta: (text: string) => void, limit: number) {
   let text = ''
   let done = false
   let pending = ''
@@ -126,7 +131,7 @@ async function readReply(response: IncomingMessage, onDelta: (text: string) => v
       if (/<\s*\/?\s*(think|reasoning|analysis)\b/i.test(pending)) {
         throw new AssistantError('模型返回了思考过程，请切换模型。')
       }
-      if (text.length + pending.length > 4096) throw new AssistantError('模型返回内容过长。')
+      if (text.length + pending.length > limit) throw new AssistantError('模型返回内容过长。')
       if (pending.lastIndexOf('<') <= pending.lastIndexOf('>')) {
         text += pending
         onDelta(pending)
@@ -147,7 +152,7 @@ async function readReply(response: IncomingMessage, onDelta: (text: string) => v
   return text.trim()
 }
 
-export async function streamReply(model: Model, context: string, signal: AbortSignal, onDelta: (text: string) => void, purpose: 'reply' | 'summary' = 'reply') {
+export async function streamReply(model: Model, context: string, signal: AbortSignal, onDelta: (text: string) => void, purpose: Purpose = 'reply') {
   let url: URL
   try {
     url = new URL(model.apiBaseUrl + '/chat/completions')
@@ -159,9 +164,10 @@ export async function streamReply(model: Model, context: string, signal: AbortSi
   const requestSignal = AbortSignal.any([signal, timeout])
   const withOptions = !usesThinkingFallback(model)
   try {
-    let response = await requestStream(url, model, context, withOptions, requestSignal, purpose === 'summary')
+    const masked = maskModelContext(context)
+    let response = await requestStream(url, model, masked, withOptions, requestSignal, purpose)
     if (withOptions && response.statusCode === 400 && await rejectsThinkingFields(response)) {
-      response = await requestStream(url, model, context, false, requestSignal, purpose === 'summary')
+      response = await requestStream(url, model, masked, false, requestSignal, purpose)
       if (response.statusCode === 200) noThinkingOptions.add(modelKey(model))
     }
     if (response.statusCode !== 200) {
@@ -170,7 +176,7 @@ export async function streamReply(model: Model, context: string, signal: AbortSi
       if (response.statusCode === 429) throw new AssistantError('请求过于频繁或额度不足。')
       throw new AssistantError('模型请求失败（HTTP ' + response.statusCode + '）。')
     }
-    return await readReply(response, onDelta)
+    return await readReply(response, onDelta, purpose === 'knowledge' || purpose === 'phrases' ? 32768 : 4096)
   } catch (error) {
     if (signal.aborted) throw new AssistantError('已取消生成。')
     if (timeout.aborted) throw new AssistantError('生成超时，请稍后重试。')

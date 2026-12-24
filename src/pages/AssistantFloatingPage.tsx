@@ -19,12 +19,16 @@ export default function AssistantFloatingPage() {
   const selected = useRef('')
   const [status, setStatus] = useState<AssistantStatus>({ state: 'idle' })
   const [reply, setReply] = useState('')
+  const [waiting, setWaiting] = useState(0)
   const drag = useRef<{ start: AssistantPoint; origin: Promise<AssistantPoint> } | null>(null)
   const moved = useRef(false)
 
   useEffect(() => {
     const offStream = api.onStream(delta => setReply(text => text + delta))
+    const offWaiting = api.onWaiting(setWaiting)
     const offStatus = api.onStatus(next => {
+      if ('target' in next && next.target?.autoKey) selected.current = next.target.autoKey
+      if (next.state === 'idle' || next.state === 'picker') selected.current = ''
       setReply('')
       setStatus(next)
     })
@@ -34,6 +38,7 @@ export default function AssistantFloatingPage() {
     window.addEventListener('keydown', key)
     return () => {
       offStream()
+      offWaiting()
       offStatus()
       window.removeEventListener('keydown', key)
     }
@@ -128,7 +133,8 @@ export default function AssistantFloatingPage() {
                   ))}
                   {!visible.length && <div className="reply-empty">{query ? '没有匹配的联系人' : '暂无可用私聊，请检查账号及聊天数据'}</div>}
                 </div>
-                <footer><span role="status">{status.groupDetected ? '检测到群聊，已停止生成。请另选私聊。' : '选中联系人后生成三条回复'}</span>
+                <footer><span role="status">{status.groupDetected ? '检测到群聊，已停止生成。请另选私聊。' :
+                  waiting ? '另有 ' + waiting + ' 位联系人等待拟稿' : '选中联系人后生成三条回复'}</span>
                   <button onClick={openPicker}>刷新</button></footer>
               </>
             ) : (
@@ -146,6 +152,7 @@ export default function AssistantFloatingPage() {
                 ) : (
                   <>
                     <div className={'reply-source ' + (target?.source || '')}>
+                      {target?.autoKey && '新消息 · '}
                       {target?.warning || (!target ? '正在核对会话与院内资料' : target.source === 'general' ? '未使用聊天记录' :
                         target.stage + (target.stageLocked ? ' · 客服锁定' : '') + ' · ' + (target.hasMemory ? '已参考历史摘要' : '参考近期对话'))}
                     </div>
@@ -165,9 +172,13 @@ export default function AssistantFloatingPage() {
                   </>
                 )}
                 <footer>
-                  <span>{generating ? '正在生成…' : status.state === 'ready' ? '核对后点击复制整段' : '不会自动发送'}</span>
+                  {waiting > 0 && status.state !== 'done' ?
+                    <button title="跳过当前内容，处理下一位联系人" onClick={() => api.cancel()}>下一位 · {waiting} 人等待</button> :
+                    <span>{generating ? '正在生成…' : status.state === 'ready' ? '核对后点击复制整段' : '不会自动发送'}</span>}
                   {status.state !== 'done' && (
-                    <button className="reply-retry" onClick={() => generate(selected.current)}><RotateCw size={13} />重新生成</button>
+                    <button className="reply-retry" onClick={() => target ? generate(selected.current) : openPicker()}>
+                      <RotateCw size={13} />{target ? '重新生成' : '重新选人'}
+                    </button>
                   )}
                 </footer>
               </>

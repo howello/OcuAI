@@ -9,6 +9,7 @@ import { comparePosition, forModel, textMessages, type AssistantChats, type Text
 import { streamReply, type readAssistantModel } from './assistantStreamService'
 import { collectQuotes, type PreviousQuote } from './assistantConsultation'
 import { assessStage } from './assistantStage'
+import { maskIdentifiers } from '../../shared/assistantPrivacy'
 
 type Position = Pick<TextMessage, 'time' | 'seq' | 'id'>
 type TimelineEvent = Omit<ProfileEvent, 'hasSource'> & { position?: Position; fingerprint?: string }
@@ -39,14 +40,14 @@ export function customerProfile(account: string, session: string, record = empty
 
 export function parseSummary(value: string): Pick<MemoryRecord, 'summary' | 'fields'> {
   const raw = value.replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, '').trim()
-  if (!raw.startsWith('{')) return { summary: raw }
+  if (!raw.startsWith('{')) return { summary: maskIdentifiers(raw) }
   const parsed = JSON.parse(raw)
   if (typeof parsed.summary !== 'string' || !parsed.summary.trim()) throw new Error('Missing summary')
   const fields = {} as SummaryFields
   for (const key of fieldsList) {
-    fields[key] = typeof parsed[key] === 'string' ? parsed[key].slice(0, 350) : ''
+    fields[key] = typeof parsed[key] === 'string' ? maskIdentifiers(parsed[key]).slice(0, 350) : ''
   }
-  return { summary: parsed.summary.trim().slice(0, 1000), fields }
+  return { summary: maskIdentifiers(parsed.summary.trim()).slice(0, 1000), fields }
 }
 export interface MemoryStore {
   read(account: string, session: string): Promise<MemoryRecord | undefined>

@@ -89,39 +89,6 @@
     > svg { color: var(--reply-accent); flex-shrink: 0; margin-top: 2px; }
     p { margin-top: 3px; }
   }
-  .reply-setting {
-    display: grid;
-    justify-items: start;
-    gap: 12px;
-    padding-block: 12px 24px;
-    strong { overflow-wrap: anywhere; }
-    + .reply-setting { border-top: 1px solid var(--border-color); padding-top: 24px; }
-  }
-  .reply-setting-title {
-    display: flex;
-    width: 100%;
-    align-items: center;
-    justify-content: space-between;
-    button { background: #818a87; border-radius: 12px; padding: 3px; width: 40px; }
-    span { display: block; width: 17px; height: 17px; border-radius: 50%; background: white; }
-    [aria-checked=true] {
-      background: var(--reply-accent);
-      span { margin-left: auto; }
-    }
-  }
-  .reply-memory-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
-    align-items: center;
-    width: 100%;
-    font-size: 13px;
-    color: var(--text-secondary);
-    span { margin-right: auto; }
-    button { color: var(--reply-accent); }
-    button:hover { text-decoration: underline; }
-    .confirm-clear { color: #c8533a; }
-  }
   .reply-placeholder {
     display: flex;
     flex-direction: column;

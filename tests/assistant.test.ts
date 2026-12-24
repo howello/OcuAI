@@ -14,6 +14,11 @@ import { assessStage, inferStage, stageGuidance } from '../electron/services/ass
 import type { ChatSession, ContactInfo, Message } from '../electron/services/chatService'
 import type { AssistantStatus } from '../shared/assistant'
 import { AssistantClinic, countStyle } from '../electron/services/assistantClinic'
+import { AssistantPhrases, matchPhrases } from '../electron/services/assistantPhrases'
+import { AssistantImport, importChunks, parseItems } from '../electron/services/assistantImport'
+import { AssistantInbox, type IncomingDraft } from '../electron/services/assistantInbox'
+import { lastIncoming } from '../electron/services/assistantContextService'
+import { maskIdentifiers, maskModelContext } from '../shared/assistantPrivacy'
 import { consultation, checkChoices, collectQuotes } from '../electron/services/assistantConsultation'
 import { parseChoices } from '../electron/services/assistantReplyService'
 import { consultationStages, type KnowledgeItem } from '../shared/clinic'
@@ -681,4 +686,631 @@ test('从本机重新载入已审核知识和账号统计，不在资料文件�
   assert.equal(persisted.snapshot('other').stats.count, 0)
   assert.equal(persisted.snapshot('other').knowledge[0].amount, article.amount)
   assert.doesNotMatch(readFileSync(file, 'utf8'), /模拟顾虑|我理解您的担心/)
+})
+
+const exampleItem: KnowledgeItem = {
+  ...article, kind: '优秀案例', title: '消除顾虑的思路', keywords: '担心', amount: '',
+  body: '先确认对方主要顾虑', example: {
+    stage: '顾虑解答', question: '模拟问题担心检查占用工作时间', reply: '示范回复仅在本机查看',
+    followUp: '确认方便的时间', invitation: '等对方主动询问', conditions: '尚未确认具体时间'
+  }
+}
+
+test('优秀案例仅在有效、审核且匹配时使用，优先同阶段。外部请求不含示范问答', async () => {
+  const clinic = new AssistantClinic()
+  const chats = fixture([])
+  const saved = await clinic.change('me', 0, { action: 'save', item: exampleItem }, chats, () => true)
+  assert.deepEqual(saved?.knowledge[0].example, exampleItem.example)
+  await assert.rejects(clinic.change('me', 1, { action: 'save', item: {
+    ...exampleItem, example: { ...exampleItem.example!, question: '  ' }
+  } }, chats, () => true))
+  const withStage = (stage: '顾虑解答' | '已检查' | '', title: string): KnowledgeItem => ({
+    ...exampleItem, title, example: { ...exampleItem.example!, stage }
+  })
+  const knowledge = [
+    { ...exampleItem, title: '过期', end: '2001-03-01' },
+    { ...exampleItem, title: '尚未生效', start: '2099-01-01' },
+    { ...exampleItem, title: '其他院区', branch: '南院' },
+    { ...exampleItem, title: '草稿', approved: false },
+    withStage('已检查', '不同阶段'), withStage('', '通用案例'),
+    { ...exampleItem, title: '原有案例', example: undefined },
+    { ...exampleItem, keywords: '其他' }
+  ]
+  const select = (content: string, items = knowledge) => consultation({ ...clinic.snapshot('me'), knowledge: items },
+    textMessages([msg(1, content, now)], 'friend')).input
+  const input = select('我很担心检查占用工作时间呀')
+  assert.deepEqual(input.examples.map(k => k.title), [exampleItem.title, '通用案例'])
+  assert.equal(input.examples[0].followUp, exampleItem.example?.followUp)
+  assert.deepEqual(input.knowledge, [])
+  assert.doesNotMatch(JSON.stringify(input), /模拟问题|示范回复/)
+  assert.equal(select('我担心怎么办', [knowledge[6]]).examples.length, 1)
+  assert.equal(select('有点怕疼', [exampleItem]).examples.length, 0)
+  for (const text of ['担心，但不要再联系我', '我很担心，突然看不清', '担心价格多少']) {
+    assert.deepEqual(select(text).examples, [])
+  }
+})
+
+test('学习标记只作用于本人真实发出的合格样本，按账号与联系人隔离并持久化，排除和重置生效', async t => {
+  const directory = mkdtempSync(join('node_modules', '.cache', 'clinic-test-'))
+  const file = join(directory, 'clinic.json')
+  t.after(() => { unlinkSync(file); rmdirSync(directory) })
+  let clinic = new AssistantClinic(directory)
+  const rows = [
+    msg(1, '模拟问题有点担心', now), msg(2, '请问您在意什么呢？', now + 1, 1),
+    msg(3, '稍后再确认', now + 2, 1), msg(4, '系统通知', now + 3, 1), msg(5, '零风险', now + 4, 1)
+  ]
+  const chats = fixture(rows)
+  const valid = () => true
+  const review = () => clinic.learningSamples('me', chosen.key, chats, valid)
+  const mark = (token: string, choice: 'ignore' | 'prefer' | 'auto') => clinic.change('me', clinic.snapshot('me').revision,
+    { action: 'feedback', key: chosen.key, token, choice }, chats, valid)
+  assert.equal(await review(), null)
+  await clinic.change('me', 0, { action: 'learn' }, chats, valid)
+  const samples = (await review())!
+  assert.deepEqual(samples.map(row => row.text), ['稍后再确认', '请问您在意什么呢？'])
+  assert.equal(samples[1].stage, '顾虑解答')
+  assert.equal(await mark('stale', 'prefer'), null)
+  const other = listPeople(sessions, [], 'me').find(p => p.sessionId === 'newer')!
+  assert.equal(await mark((await clinic.learningSamples('me', other.key, chats, valid))![0].token, 'ignore'), null)
+  assert.equal((await mark(samples[0].token, 'ignore'))?.stats.count, 3)
+  assert.equal((await mark(samples[1].token, 'prefer'))?.preferred.question, 1)
+  clinic = new AssistantClinic(directory)
+  assert.equal(clinic.snapshot('other').preferred.count, 0)
+  assert.deepEqual((await review())?.map(row => row.choice), ['ignore', 'prefer'])
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /模拟问题|请问您在意什么呢|稍后再确认/)
+  clinic.updateSample('me', chosen.key, textMessages(rows, 'friend'))
+  const learned = (await clinic.change('me', 3, { action: 'learn' }, chats, valid))!
+  assert.equal(learned.stats.follow, 1)
+  const { style } = consultation(learned, []).input
+  assert.equal(style.preferred?.question, 1)
+  assert.doesNotMatch(JSON.stringify(style), /请问您在意什么呢|稍后再确认|token|decisions/)
+  assert.equal((await mark(samples[0].token, 'auto'))?.stats.count, 4)
+  rows[1] = msg(2, '内容已变化', now + 1, 1)
+  assert.equal(await mark(samples[1].token, 'ignore'), null)
+  const preferences = { ...learned.preferences, excluded: [chosen.key] }
+  const excluded = await clinic.change('me', 5, { action: 'style', preferences }, chats, valid)
+  assert.equal(excluded?.preferred.count, 0)
+  assert.equal(await review(), null)
+  assert.equal(await mark(samples[0].token, 'prefer'), null)
+  assert.ok(!readFileSync(file, 'utf8').includes(samples[1].token))
+  const reset = await clinic.change('me', 6, { action: 'resetStyle' }, chats, valid)
+  assert.equal(reset?.learnedAt, 0)
+  assert.equal(reset?.stats.count, 0)
+})
+
+test('定时学习需主动启用，按配置增量读取、更新阶段策略和全量整理，清除后不再读取', async () => {
+  const clinic = new AssistantClinic()
+  const people = sessions.slice(0, 2).map(row => ({ ...row }))
+  const reads: string[] = []
+  let listings = 0
+  const valid = () => true
+  const chats: AssistantChats = {
+    async getSessions() { listings++; return { success: true, sessions: people } },
+    async getLatestMessages(id) {
+      reads.push(id)
+      return { success: true, messages: id === 'friend' && people[0].lastTimestamp > 7
+        ? [msg(1, '担心效果', now), msg(2, '理解您的担心', now + 1, 1)]
+        : [msg(1, '您想了解什么？', now, 1)] }
+    }
+  }
+  const schedule = { enabled: true, expressionDays: 2, strategyDays: 7, rebuildDays: 30 }
+  assert.equal(await clinic.change('me', 0, { action: 'schedule', schedule }, chats, valid), null)
+  assert.equal(await clinic.runDue('me', chats, valid), false)
+  assert.equal(listings, 0)
+  const start = (await clinic.change('me', 0, { action: 'learn' }, chats, valid))!
+  assert.equal(start.schedule.enabled, false)
+  const tick = (days: number) => clinic.runDue('me', chats, valid, start.learnedAt + days * 86400000)
+  assert.equal(await tick(35), false)
+  await assert.rejects(clinic.change('me', 1, { action: 'schedule', schedule: { ...schedule, strategyDays: 0 } }, chats, valid))
+  await clinic.change('me', 1, { action: 'schedule', schedule }, chats, valid)
+  people[0].lastTimestamp++
+  reads.length = 0
+  assert.equal(await tick(1), false)
+  assert.equal(listings, 1)
+  assert.equal(await tick(2), true)
+  assert.equal(await tick(2), false)
+  assert.deepEqual(reads, ['friend'])
+  assert.equal(clinic.snapshot('me').stats.reassure, 1)
+  assert.equal(clinic.snapshot('me').byStage['顾虑解答'], undefined)
+  assert.equal(await tick(7), true)
+  assert.equal(clinic.snapshot('me').byStage['顾虑解答'].reassure, 1)
+  assert.deepEqual(reads, ['friend'])
+  assert.equal(await tick(30), true)
+  assert.deepEqual(reads, ['friend', 'newer', 'friend'])
+  assert.equal(clinic.snapshot('me').revision, 2)
+  assert.equal(clinic.snapshot('me').rebuiltAt, start.learnedAt + 30 * 86400000)
+  assert.equal(clinic.snapshot('other').schedule.enabled, false)
+  await clinic.change('me', 2, { action: 'resetStyle' }, chats, valid)
+  assert.equal(await tick(60), false)
+  assert.equal(clinic.snapshot('me').schedule.enabled, false)
+  assert.equal(reads.length, 3)
+})
+
+test('定时学习和样本核对在锁定、切换或中止后不能返回正文或覆盖统计', async () => {
+  const clinic = new AssistantClinic()
+  const chats = fixture([msg(1, '首次样本', now, 1)])
+  const valid = () => true
+  await clinic.change('me', 0, { action: 'learn' }, chats, valid)
+  const schedule = { enabled: true, expressionDays: 1, strategyDays: 1, rebuildDays: 1 }
+  const before = await clinic.change('me', 1, { action: 'schedule', schedule }, chats, valid)
+  const reads: string[] = []
+  const changed: AssistantChats = {
+    ...chats,
+    async getLatestMessages(id) {
+      reads.push(id)
+      clinic.stop()
+      return { success: true, messages: [msg(2, '中止后的私聊', now + 1, 1)] }
+    }
+  }
+  assert.equal(await clinic.runDue('me', changed, () => false, Date.now() + 86400000), false)
+  assert.deepEqual(reads, [])
+  assert.equal(await clinic.runDue('me', changed, valid, Date.now() + 86400000), false)
+  assert.equal(reads.length, 1)
+  assert.equal(await clinic.learningSamples('me', chosen.key, changed, valid), null)
+  assert.deepEqual(clinic.snapshot('me'), before)
+})
+
+test('人工标记与到期更新并发时互不覆盖，无论哪一方先写入', async () => {
+  const valid = () => true
+  for (const first of ['feedback', 'schedule']) {
+    const clinic = new AssistantClinic()
+    const rows = [msg(1, '合成回复', now, 1)]
+    const chats = fixture(rows)
+    await clinic.change('me', 0, { action: 'learn' }, chats, valid)
+    const schedule = { enabled: true, expressionDays: 1, strategyDays: 1, rebuildDays: 1 }
+    await clinic.change('me', 1, { action: 'schedule', schedule }, chats, valid)
+    const [{ token }] = (await clinic.learningSamples('me', chosen.key, chats, valid))!
+    let resume!: () => void
+    const blocked = new Promise<void>(resolve => { resume = resolve })
+    const feedback = clinic.change('me', 2, { action: 'feedback', key: chosen.key, token, choice: 'ignore' }, {
+      ...chats, async getLatestMessages() {
+        if (first === 'schedule') await blocked
+        return { success: true, messages: rows }
+      }
+    }, valid)
+    const due = clinic.runDue('me', {
+      ...chats,
+      async getLatestMessages(id) {
+        if (first === 'feedback') await blocked
+        return { success: true, messages: id === 'newer' ? [msg(2, '您方便吗？', now + 1, 1)] : rows }
+      }
+    }, valid, Date.now() + 86400000)
+    await (first === 'feedback' ? feedback : due)
+    resume()
+    assert.ok(await feedback)
+    assert.equal(await due, first === 'schedule')
+    assert.equal(clinic.snapshot('me').stats.count, 1)
+    assert.equal(clinic.snapshot('me').stats.formal, first === 'schedule' ? 1 : 0)
+    assert.equal((await clinic.learningSamples('me', chosen.key, chats, valid))?.[0].choice, 'ignore')
+  }
+})
+
+test('合成模型只收到沟通思路和精选统计，复制不会产生学习样本或把其他私聊原文发给模型', async t => {
+  const f = await setup(t, res => res.end(chunk('合成甲\n合成乙\n合成丙') + done))
+  f.settings.assistantUseChatHistory = true
+  const clinic = new AssistantClinic()
+  const valid = () => true
+  const chats = fixture([])
+  chats.getLatestMessages = async id => ({ success: true, messages: id === 'friend'
+    ? [msg(1, '我很担心检查占用工作时间', now)]
+    : [msg(1, '其他咨询者的合成问题', now), msg(2, '您是另一位咨询者吗？', now + 1, 1)] })
+  const other = listPeople(sessions, [], 'me').find(p => p.sessionId === 'newer')!
+  await clinic.change('me', 0, { action: 'save', item: exampleItem }, chats, valid)
+  await clinic.change('me', 1, { action: 'learn' }, chats, valid)
+  const [{ token }] = (await clinic.learningSamples('me', other.key, chats, valid))!
+  await clinic.change('me', 2, { action: 'feedback', key: other.key, token, choice: 'prefer' }, chats, valid)
+  const service = new AssistantReplyService(f.config, chats, {
+    status: () => {}, delta: () => {}, copy: text => f.copied.push(text)
+  }, undefined, undefined, clinic)
+  await service.openContacts()
+  assert.equal(f.bodies.length, 0)
+  await service.generate(chosen.key)
+  assert.equal(f.bodies.length, 1)
+  const input = JSON.parse(f.bodies[0].messages[1].content)
+  assert.equal(input.examples[0].body, exampleItem.body)
+  assert.equal(input.style.preferred.formal, 1)
+  assert.doesNotMatch(JSON.stringify(f.bodies), /其他咨询者的合成问题|您是另一位咨询者吗|示范回复仅在本机查看|模拟问题担心/)
+  assert.ok(!JSON.stringify(f.bodies).includes(token))
+  assert.deepEqual(f.copied, [])
+  service.copyChoice(1, 1)
+  assert.deepEqual(f.copied, ['合成乙'])
+  assert.deepEqual(await clinic.learningSamples('me', chosen.key, chats, valid), [])
+  assert.equal(clinic.snapshot('me').stats.count, 1)
+})
+
+const phrase: KnowledgeItem = {
+  ...article, title: '检查时间', kind: '常用话术', body: '可以先了解流程。\n您更关心哪个环节呢？',
+  stage: '检查安排', keywords: '检查、验光', amount: ''
+}
+
+test('本机推荐只用已审核且相关的话术，核对阶段、院区、时效、暂停、风险和价格，不进入模型知识', () => {
+  const base = new AssistantClinic().snapshot('me')
+  const knowledge: KnowledgeItem[] = [
+    phrase, { ...phrase, title: '未通过审核', approved: false }, { ...phrase, branch: '南院' },
+    { ...phrase, stage: '已预约' }, { ...phrase, end: '2001-01-01' }, { ...phrase, start: '2099-01-01' },
+    { ...phrase, body: '保证恢复' }, { ...phrase, body: '费用 3000 元' },
+    { ...phrase, title: '另一个主题', keywords: '其他内容' }
+  ]
+  const messages = textMessages([msg(1, '北院检查要多久', now)], 'friend')
+  const result = matchPhrases({ ...base, knowledge }, chosen.key, messages)
+  assert.equal(result.choices.length, 1)
+  assert.equal(result.choices[0].body, phrase.body)
+  assert.equal(result.stage, '检查安排')
+  assert.doesNotMatch(JSON.stringify(result), /北院检查要多久/)
+  assert.deepEqual(consultation({ ...base, knowledge }, messages).input.knowledge, [])
+  const unrestricted = { ...phrase, stage: '' as const }
+  for (const text of ['不要再联系我，检查不做了', '我视力骤降，想检查', '检查多少钱']) {
+    const blocked = matchPhrases({ ...base, knowledge: [unrestricted] }, chosen.key, textMessages([msg(1, text, now)], 'friend'))
+    assert.equal(blocked.choices.length, 0)
+    assert.ok(blocked.notice)
+  }
+  const fields = customerProfile('me', 'friend').fields
+  fields.stage = '已预约'
+  const locked = matchPhrases({ ...base, knowledge: [phrase] }, chosen.key, messages,
+    { summary: '合成', fields, locked: ['stage'], through: { time: now, id: 1, seq: 1 } })
+  assert.equal(locked.stage, '已预约')
+  assert.equal(locked.choices.length, 0)
+})
+
+test('推荐话术只在明确选人后读取，复制重新检查原会话、版本和内容，取消与图片不覆盖剪贴板', async () => {
+  const clinic = new AssistantClinic()
+  const rows = [msg(1, '想了解检查安排', now)]
+  const chats = fixture(rows)
+  let reads = 0
+  const valid = () => true
+  const saved = (await clinic.change('me', 0, { action: 'save', item: phrase }, chats, valid))!
+  const writes: string[] = []
+  const { memory } = profileStore()
+  const service = new AssistantPhrases(clinic, chats, memory, text => writes.push(text))
+  chats.getLatestMessages = async () => { reads++; return { success: true, messages: rows } }
+  assert.equal(await service.recommend('me', 'stale', valid), null)
+  assert.equal(await service.recommend('me', chosen.key, () => false), null)
+  assert.equal(reads, 0)
+  const { id, version } = saved.knowledge[0]
+  const manual = { id, version, revision: saved.revision }
+  assert.equal(await service.copy('me', manual, valid), true)
+  assert.equal(reads, 0)
+  const result = (await service.recommend('me', chosen.key, valid))!
+  const request = { ...manual, key: chosen.key, fingerprint: result.fingerprint }
+  assert.equal(await service.copy('me', request, valid), true)
+  assert.equal(await service.copy('me', { ...request, version: 77 }, valid), false)
+  assert.equal(await service.copy('me', { ...request, fingerprint: 'wrong' }, valid), false)
+  assert.equal(await service.copy('other', request, valid), false)
+  const pending = service.copy('me', request, valid)
+  service.cancel()
+  assert.equal(await pending, false)
+  rows.push(msg(2, '下周检查', now + 1))
+  assert.equal(await service.copy('me', request, valid), false)
+  rows.push(msg(3, '模拟图片', now + 2, 0, 3))
+  assert.equal(await service.recommend('me', chosen.key, valid), null)
+  await clinic.change('me', 1, { action: 'save', item: { ...saved.knowledge[0], approved: false } }, chats, valid)
+  assert.equal(await service.copy('me', manual, valid), false)
+  assert.equal(await service.copy('me', { id, revision: 2, version: 2 }, valid), false)
+  assert.deepEqual(writes, [phrase.body, phrase.body])
+})
+
+test('资料管理员由当前工作号确认，限制跨账号写入，普通客服可提交草稿及管理个人偏好', async t => {
+  const dir = mkdtempSync(join('node_modules', '.cache', 'clinic-test-'))
+  const file = join(dir, 'clinic.json')
+  t.after(() => { unlinkSync(file); rmdirSync(dir) })
+  const valid = () => true
+  const chats = fixture([])
+  let clinic = new AssistantClinic(dir)
+  assert.equal(await clinic.change('', 0, { action: 'access', restricted: true }, chats, valid), null)
+  await clinic.change('managerA', 0, { action: 'access', restricted: true }, chats, valid)
+  const initial = await clinic.change('managerA', 1, { action: 'save', item: phrase }, chats, valid)
+  const id = initial!.knowledge[0].id
+  clinic = new AssistantClinic(dir)
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /managerA/)
+  assert.deepEqual(clinic.access('managerA'), { restricted: true, canManage: true })
+  assert.deepEqual(clinic.access('agentB'), { restricted: true, canManage: false })
+  assert.equal(await clinic.change('agentB', 2, { action: 'save', item: article }, chats, valid), null)
+  assert.equal(await clinic.change('agentB', 2, { action: 'delete', id }, chats, valid), null)
+  assert.equal(await clinic.change('agentB', 2, { action: 'access', restricted: false }, chats, valid), null)
+  assert.equal(await clinic.change('agentB', 2, { action: 'save', item: exampleItem }, chats, valid), null)
+  const draft = { ...exampleItem, approved: false }
+  assert.equal(await clinic.change('agentB', 2, { action: 'save', item: { ...draft, id } }, chats, valid), null)
+  const staff = await clinic.change('agentB', 2, { action: 'save', item: draft }, chats, valid)
+  assert.equal(staff?.knowledge.length, 1)
+  assert.equal(clinic.snapshot('managerA').knowledge.length, 2)
+  const preferences = { tone: '简短', habits: '', avoid: '', excluded: [] }
+  await clinic.change('agentB', 3, { action: 'style', preferences }, chats, valid)
+  assert.equal(clinic.snapshot('agentB').preferences.tone, '简短')
+  assert.equal(clinic.snapshot('managerA').preferences.tone, '')
+  assert.equal(clinic.access('agentB').canManage, false)
+  await clinic.change('managerA', 4, { action: 'access', restricted: false }, chats, valid)
+  assert.equal(clinic.access('agentB').canManage, true)
+})
+
+test('按字段遮盖常见身份线索。保留术式、金额、日期及度数，案例和话术拒绝敏感原文', async () => {
+  const fields = [
+    '我叫合成甲，想咨询', '１３８００００００００', '电话 010-12345678', '+86 138 0000 0000',
+    '身份证号 11000020000101000X', 'wxid_synthetic_test', '微信号: demo123456',
+    'demo@example.invalid', '住址：模拟区示例路5号', 'https://example.invalid/abc', '门诊号 1234567'
+  ]
+  for (const text of fields) assert.match(maskIdentifiers(text), /信息已隐藏/)
+  const info = '约 2026-12-20 上午 10:30。全飞秒 12000 元，近视 600 度，散光 100 度'
+  assert.equal(maskIdentifiers(info), info)
+  const masked = JSON.parse(maskModelContext(JSON.stringify({ recent: [{ text: fields[1], time: 11 }], info })))
+  assert.deepEqual(masked, { recent: [{ text: '【信息已隐藏】', time: 11 }], info })
+  const clinic = new AssistantClinic()
+  for (const item of [{ ...phrase, body: fields[1] }, { ...exampleItem, example: { ...exampleItem.example!, reply: fields[6] } }]) {
+    await assert.rejects(clinic.change('me', 0, { action: 'save', item }, fixture([]), () => true))
+  }
+  assert.throws(() => checkChoices(['【信息已隐藏】'], consultation(clinic.snapshot('me'), [])), /个人信息/)
+  assert.equal(clinic.snapshot('me').knowledge.length, 0)
+})
+
+test('即时回复、关闭思考兼容重试与后台摘要请求都在本机处理直接身份信息', async t => {
+  const f = await setup(t, (res, count) => {
+    if (count === 1) return res.writeHead(400).end('unknown parameter enable_thinking')
+    res.end(chunk(count === 2 ? '甲\n乙\n丙' : JSON.stringify({ summary: '联系方式 13800000000', needs: '咨询检查' })) + done)
+  })
+  f.settings.assistantUseChatHistory = true
+  const rows = [msg(1, '我叫合成甲，手机13800000000，近视600度。', now)]
+  const chats = fixture(rows)
+  const { memory, data } = profileStore()
+  data.set('me/friend', { summary: '住址：模拟区示例路5号', through: { time: now - 1, seq: 0, id: 0 } })
+  const clinic = new AssistantClinic()
+  await clinic.change('me', 0, { action: 'style', preferences: {
+    tone: '', habits: '邮箱 demo@example.invalid', avoid: '', excluded: []
+  } }, chats, () => true)
+  const service = new AssistantReplyService(f.config, chats, {
+    copy: () => assert.fail(), status: () => {}, delta: () => {}
+  }, undefined, undefined, clinic)
+  await service.openContacts()
+  await service.generate(chosen.key)
+  await memory.schedule(chats, 'me', 'friend', f.model, () => true)
+  assert.equal(f.bodies.length, 3)
+  for (const body of f.bodies) {
+    const text = body.messages[1].content
+    assert.doesNotMatch(text, /13800000000|合成甲|模拟区示例路|demo@example/)
+    assert.match(text, /信息已隐藏/)
+    assert.match(text, /600度/)
+  }
+  assert.equal(f.bodies[0].messages[1].content, f.bodies[1].messages[1].content)
+  assert.doesNotMatch(data.get('me/friend')!.summary, /13800000000/)
+  assert.match(data.get('me/friend')!.summary, /信息已隐藏/)
+})
+
+test('样本管理遮盖联系方式，批量恢复仅影响所选私聊，保留其他人的标记', async () => {
+  const clinic = new AssistantClinic()
+  const chats = fixture([msg(1, '请核对电话 13800000000', now, 1), msg(2, '备注已收到', now + 1, 1)])
+  const valid = () => true
+  await clinic.change('me', 0, { action: 'learn' }, chats, valid)
+  const other = listPeople(sessions, [], 'me').find(p => p.sessionId === 'newer')!
+  for (const { key } of [chosen, other]) {
+    const rows = (await clinic.learningSamples('me', key, chats, valid))!
+    assert.doesNotMatch(JSON.stringify(rows), /13800000000/)
+    assert.match(rows[1].text, /信息已隐藏/)
+    await clinic.change('me', clinic.snapshot('me').revision,
+      { action: 'feedback', key, token: rows[1].token, choice: 'prefer' }, chats, valid)
+  }
+  assert.equal(clinic.snapshot('me').preferred.count, 2)
+  const result = await clinic.change('me', 3, { action: 'clearFeedback', key: chosen.key }, chats, valid)
+  assert.equal(result?.preferred.count, 1)
+  assert.equal((await clinic.learningSamples('me', other.key, chats, valid))?.[1].choice, 'prefer')
+  assert.equal((await clinic.learningSamples('me', chosen.key, chats, valid))?.[1].choice, 'auto')
+})
+
+test('长文本按段解析知识，过滤重复条目和模型的审核字段，用户确认后原子写入草稿', async t => {
+  const first = { title: '合成检查流程', kind: '接待流程', body: '请先核对检查安排。', keywords: ['检查', '安排'], approved: true, id: 'untrusted' }
+  const second = { title: '合成价格', kind: '价格', body: '仅用于合成测试', amount: 12000, approved: true }
+  const f = await setup(t, (res, count) => res.end(chunk(JSON.stringify({ items: count === 1 ? [first] : [first, second] })) + done))
+  const clinic = new AssistantClinic()
+  const importer = new AssistantImport()
+  const text = '模拟内容'.repeat(460) + '电话 13800000000\n\n' + '其他示例'.repeat(130) + '价格 12000 元'
+  const progress: number[] = []
+  const valid = () => true
+  const result = await importer.parse(f.model, 'knowledge', text, [], valid, part => progress.push(part))
+  assert.ok('items' in result)
+  assert.deepEqual(progress, [1, 2])
+  assert.equal(result.duplicates, 1)
+  assert.equal(result.items.length, 2)
+  assert.equal(result.items[0].keywords, '检查，安排')
+  assert.equal(result.items[1].amount, '12000')
+  assert.ok(result.items.every(k => !k.id && !k.approved && !k.version))
+  assert.doesNotMatch(JSON.stringify(f.bodies), /13800000000/)
+  assert.ok(f.bodies.every(body => body.stream && body.enable_thinking === false && body.max_tokens > 1000))
+  assert.equal(clinic.snapshot('me').knowledge.length, 0)
+  const forged = result.items.map(k => ({ ...k, approved: true, id: 'untrusted' }))
+  const chats = fixture([])
+  assert.equal(await clinic.change('me', 0, { action: 'import', mode: 'phrases', items: forged }, chats, valid), null)
+  await assert.rejects(clinic.change('me', 0, { action: 'import', mode: 'knowledge',
+    items: [forged[0], { ...forged[1], amount: '0.001' }] }, chats, valid))
+  assert.equal(clinic.snapshot('me').knowledge.length, 0)
+  const saved = await clinic.change('me', 0, { action: 'import', mode: 'knowledge', items: forged }, chats, valid)
+  assert.equal(saved?.revision, 1)
+  assert.ok(saved?.knowledge.every(k => !k.approved && k.version === 1 && k.id !== 'untrusted'))
+  assert.equal(await clinic.change('me', 1, { action: 'import', mode: 'knowledge', items: forged }, chats, valid), null)
+  assert.equal(clinic.snapshot('me').knowledge.length, 2)
+})
+
+test('话术导入保留自然分段和阶段，拒绝无效数据、无依据报价、超长输入和非管理员操作', async t => {
+  const item = { title: '模拟接待', body: '合成第一行\n合成第二行', stage: '初次咨询', approved: true, kind: '价格' }
+  const response = JSON.stringify({ items: [item] })
+  const f = await setup(t, res => res.end(chunk(response) + done))
+  const clinic = new AssistantClinic()
+  const importer = new AssistantImport()
+  const valid = () => true
+  const result = await importer.parse(f.model, 'phrases', item.body, [], valid, () => {})
+  assert.ok('items' in result)
+  assert.equal(result.items[0].kind, '常用话术')
+  assert.equal(result.items[0].stage, '初次咨询')
+  assert.equal(result.items[0].body, item.body)
+  assert.equal(result.items[0].approved, false)
+  assert.match(f.bodies[0].messages[0].content, /客服回复/)
+  assert.throws(() => parseItems('invalid', 'phrases', ''))
+  assert.throws(() => parseItems(JSON.stringify([{ ...item, stage: '伪造阶段' }]), 'phrases', ''))
+  assert.throws(() => parseItems(JSON.stringify([{ ...item, amount: '12000' }]), 'knowledge', '没有报价'), /原文/)
+  assert.throws(() => importChunks('测'.repeat(60001)))
+  const chats = fixture([])
+  await clinic.change('me', 0, { action: 'access', restricted: true }, chats, valid)
+  const change = { action: 'import', mode: 'phrases', items: result.items } as const
+  assert.equal(await clinic.change('other', 1, change, chats, valid), null)
+  assert.equal(await clinic.change('me', 0, change, chats, valid), null)
+  assert.equal((await clinic.change('me', 1, change, chats, valid))?.knowledge[0].body, item.body)
+  const denied = await importer.parse(f.model, 'knowledge', '模拟', [], () => false, () => {})
+  assert.ok('error' in denied)
+  assert.equal(f.bodies.length, 1)
+})
+
+test('中途取消或账号变化后批量解析不会继续或返回可保存的条目', async t => {
+  const importer = new AssistantImport()
+  let active = true
+  const f = await setup(t, (res, count) => {
+    if (count === 1) importer.cancel()
+    else active = false
+    res.end(chunk(JSON.stringify({ items: [{ title: '合成', body: '内容' }] })) + done)
+  })
+  for (let i = 0; i < 2; i++) {
+    const result = await importer.parse(f.model, 'phrases', '测试'.repeat(1500), [], () => active, () => {})
+    assert.ok('error' in result)
+  }
+  assert.equal(f.bodies.length, 2)
+})
+
+function inboxFixture() {
+  const timestamp = Math.floor(Date.now() / 1000) + 2
+  const people = ['friend', 'newer', 'room@chatroom', 'filehelper'].map(username =>
+    ({ username, displayName: username, lastTimestamp: timestamp - 30, summary: '原有消息', unreadCount: 2 })) as ChatSession[]
+  const rows = new Map<string, Message[]>()
+  const reads: string[] = []
+  const chats: AssistantChats = {
+    getSessions: async () => ({ success: true, sessions: people }),
+    getLatestMessages: async id => {
+      reads.push(id)
+      return { success: true, messages: rows.get(id) || [] }
+    }
+  }
+  const add = (id: string, body: string, sent = 0, type = 1) => {
+    const session = people.find(row => row.username === id)!
+    const list = rows.get(id) ?? []
+    const time = timestamp + list.length
+    list.push(msg(list.length + 1, body, time, sent, type))
+    rows.set(id, list)
+    session.lastTimestamp = time
+    session.summary = body
+    session.unreadCount++
+  }
+  return { chats, rows, people, reads, add }
+}
+
+test('新消息基线不读旧正文，不处理群聊、系统号、本人回复和图片。同一人连发合并，手动操作优先', async () => {
+  const f = inboxFixture()
+  let owner = ''
+  let disposed = 0
+  f.chats.addDbMonitorListener = () => () => { disposed++ }
+  const jobs: IncomingDraft[] = []
+  const inbox = new AssistantInbox(f.chats, () => owner, async job => { jobs.push(job) }, () => inbox.status('idle'))
+  try {
+    await inbox.sync()
+    owner = 'me'
+    await inbox.sync()
+    assert.deepEqual(f.reads, [])
+    f.add('room@chatroom', '合成群聊')
+    f.add('filehelper', '系统号')
+    f.add('friend', '已发', 1)
+    f.add('newer', '模拟图片', 0, 3)
+    await inbox.scan()
+    assert.deepEqual(f.reads.sort(), ['friend', 'newer'])
+    assert.equal(jobs.length, 0)
+    inbox.status('picker')
+    f.add('friend', '第一次咨询')
+    f.add('friend', '补充说明')
+    await inbox.scan()
+    await inbox.scan()
+    assert.equal(jobs.length, 0)
+    inbox.status('idle')
+    await Promise.resolve()
+    assert.equal(jobs.length, 1)
+    assert.equal(jobs[0].person.sessionId, 'friend')
+    f.add('newer', '第二位客户')
+    await inbox.scan()
+    assert.equal(jobs.length, 1)
+    inbox.status('idle')
+    await Promise.resolve()
+    assert.equal(jobs[1].person.sessionId, 'newer')
+    await inbox.scan()
+    assert.equal(jobs.length, 2)
+    owner = ''
+    await inbox.sync()
+    assert.equal(disposed, 1)
+    assert.equal(jobs[1].valid(), false)
+    f.add('friend', '暂停期间')
+    owner = 'me'
+    await inbox.sync()
+    assert.equal(jobs.length, 2)
+  } finally { inbox.stop() }
+})
+
+test('同一私聊新消息取代旧候选，已回复时取消，工作号切换清空等待队列', async () => {
+  const f = inboxFixture()
+  const jobs: IncomingDraft[] = []
+  let canceled = 0
+  let account = 'me'
+  const inbox = new AssistantInbox(f.chats, () => account, async job => { jobs.push(job) }, () => {
+    canceled++
+    inbox.status('idle')
+  })
+  try {
+    await inbox.sync()
+    f.add('friend', '第一条')
+    await inbox.scan()
+    f.add('friend', '第二条')
+    await inbox.scan()
+    assert.equal(canceled, 1)
+    assert.equal(jobs.length, 2)
+    assert.notEqual(jobs[0].token, jobs[1].token)
+    f.add('friend', '已自行回复', 1)
+    await inbox.scan()
+    assert.equal(canceled, 2)
+    assert.equal(jobs.length, 2)
+    inbox.status('loading')
+    f.add('newer', '模拟消息')
+    await inbox.scan()
+    account = 'other'
+    await inbox.sync()
+    inbox.status('idle')
+    await Promise.resolve()
+    assert.equal(jobs.length, 2)
+  } finally { inbox.stop() }
+})
+
+test('自动拟稿只提交来信对应的会话，生成后不自动复制，复制前核对消息并拒绝过期候选', async t => {
+  const f = await setup(t, res => res.end(chunk('直接回答\n了解需求\n跟进回复') + done))
+  f.settings.assistantUseChatHistory = true
+  const mock = inboxFixture()
+  const statuses: AssistantStatus[] = []
+  const clinic = new AssistantClinic()
+  assert.equal(clinic.autoDraftEnabled('me'), false)
+  await clinic.change('me', 0, { action: 'autoDraft', enabled: true }, mock.chats, () => true)
+  assert.equal(clinic.autoDraftEnabled('me'), true)
+  assert.equal(clinic.autoDraftEnabled('other'), false)
+  const { memory } = profileStore()
+  const service = new AssistantReplyService(f.config, mock.chats, {
+    copy: value => f.copied.push(value), status: value => statuses.push(value), delta: () => {}
+  }, undefined, memory, clinic)
+  mock.add('friend', '合成检查问题')
+  const person = listPeople(mock.people, [], 'me').find(p => p.sessionId === 'friend')!
+  const draft = () => ({
+    person, valid: () => true, token: lastIncoming(mock.rows.get('friend')!, 'friend')!.token
+  })
+  const original = draft()
+  await service.generate(person.key, original)
+  const ready = statuses.at(-1)
+  assert.ok(ready?.state === 'ready' && ready.target.autoKey === person.key)
+  assert.equal(f.bodies.length, 1)
+  assert.match(f.bodies[0].messages[1].content, /合成检查问题/)
+  assert.equal(f.copied.length, 0)
+  mock.add('friend', '新的问题')
+  await service.copyChoice(ready.requestId, 0)
+  assert.equal(f.copied.length, 0)
+  await service.generate(person.key, original)
+  assert.equal(f.bodies.length, 1)
+  await service.generate(person.key, draft())
+  await service.copyChoice(2, 1)
+  await service.copyChoice(2, 1)
+  assert.deepEqual(f.copied, ['了解需求'])
+  assert.equal(f.bodies.length, 2)
 })

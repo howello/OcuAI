@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="app.jpg" alt="WeFlow 应用预览" width="90%">
-</p>
-
 <h1 align="center">WeFlow</h1>
 
 <p align="center">
@@ -73,7 +69,7 @@ WeFlow 提供本地 HTTP API 服务，支持通过接口查询消息数据，可
 - **访问地址**：`http://127.0.0.1:5031`
 - **支持格式**：原始 JSON 或 [ChatLab](https://chatlab.fun/) 标准格式
 
-完整接口文档：[点击查看](docs/HTTP-API.md)
+完整接口文档：[接口与消息推送说明](../docs/接口与消息推送说明.md)
 
 ## 面向开发者
 
