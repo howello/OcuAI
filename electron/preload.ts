@@ -12,10 +12,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   assistant: {
     open: () => ipcRenderer.invoke('assistant:open'),
     getState: () => ipcRenderer.invoke('assistant:getState'),
+    setRecentCount: count => ipcRenderer.invoke('assistant:setRecentCount', count),
+    getClinic: () => ipcRenderer.invoke('assistant:getClinic'),
+    changeClinic: (scope, revision, change) => ipcRenderer.invoke('assistant:changeClinic', scope, revision, change),
+    getPeople: scope => ipcRenderer.invoke('assistant:getPeople', scope),
+    getProfile: (scope, key) => ipcRenderer.invoke('assistant:getProfile', scope, key),
+    saveProfile: (scope, key, profile) => ipcRenderer.invoke('assistant:saveProfile', scope, key, profile),
+    profileSource: (scope, key, revision, index) => ipcRenderer.invoke('assistant:profileSource', scope, key, revision, index),
     showFloating: () => ipcRenderer.invoke('assistant:showFloating'),
     hideFloating: () => ipcRenderer.invoke('assistant:hideFloating'),
     setUseChatHistory: enabled => ipcRenderer.invoke('assistant:setUseChatHistory', enabled),
-    clearMemory: () => ipcRenderer.invoke('assistant:clearMemory'),
+    clearMemory: scope => ipcRenderer.invoke('assistant:clearMemory', scope),
     setLocked: locked => ipcRenderer.send('assistant:setLocked', locked),
     onStateChange: callback => {
       const listener = () => callback()

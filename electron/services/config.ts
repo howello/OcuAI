@@ -97,6 +97,7 @@ interface ConfigSchema {
   assistantFloatingX?: number
   assistantFloatingY?: number
   assistantUseChatHistory: boolean
+  assistantRecentCount: number
   assistantMaxTokens: number
   assistantTemperature: number
   assistantTimeoutMs: number
@@ -255,6 +256,7 @@ export class ConfigService {
       exportAutomationTaskMap: {},
       assistantFloatingEnabled: true,
       assistantUseChatHistory: false,
+      assistantRecentCount: 10,
       assistantMaxTokens: 360,
       assistantTemperature: 0.7,
       assistantTimeoutMs: 30_000,

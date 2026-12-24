@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, BrowserWindow, ipcMain, Menu, safeStorage } from 'electron'
 import { registerAssistant } from '../electron/assistant'
+import { AssistantClinic } from '../electron/services/assistantClinic'
 import { localMemoryStore } from '../electron/services/assistantMemory'
 import type { ConfigService } from '../electron/services/config'
 import type { AssistantChats } from '../electron/services/assistantContextService'
@@ -56,12 +57,21 @@ async function smoke() {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     if (body.includes('previousSummary')) {
       await delay(280)
-      res.end(chunk('合成摘要') + 'data: [DONE]\n\n')
+      res.end(chunk(JSON.stringify({
+        summary: '合成摘要 · 正在了解检查流程，周末到院更方便。希望先确认时间再做安排。',
+        stage: '了解需求', needs: '了解术前检查流程及可预约时间', concerns: '周末的检查安排',
+        stated: '自述有近视，尚未提供检查报告', preference: '倾向简短文字回复',
+        answered: '已介绍预约流程', next: '确认方便到院的时间'
+      })) + 'data: [DONE]\n\n')
+      return
+    }
+    if (body.includes('全飞秒多少钱')) {
+      res.end(chunk('我帮您核对一下现在的费用，确认后再发给您。\n---\n您想了解的是双眼的费用吗？\n我一起帮您确认包含哪些项目。\n---\n我把费用明细核实好再发给您，您看完再决定就好。') + 'data: [DONE]\n\n')
       return
     }
     res.write(chunk('收到，'))
     await delay(400)
-    res.end(chunk('谢谢你。\n你想先聊哪一部分？\n那我先看看，晚点再聊。') + 'data: [DONE]\n\n')
+    res.end(chunk('谢谢你。\n---\n你想先聊哪一部分？\n我可以分开说明。\n---\n那我先看看，晚点再聊。') + 'data: [DONE]\n\n')
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -77,20 +87,25 @@ async function smoke() {
     getMyWxidCleaned: () => 'me', isUnlocked: () => true
   } as unknown as ConfigService
   let titles = ['示例联系人']
+  let reads = 0
   const timestamp = Math.floor(Date.now() / 1000) - 20
   const memoryDir = resolve(cache, 'synthetic-memory')
   const memoryStore = localMemoryStore(memoryDir, safeStorage)
   memoryStore.clear('me')
   const chats = {
     getSessions: async () => ({ success: true, sessions: [
-      { username: 'test', displayName: '示例联系人', lastTimestamp: 20 },
-      { username: 'recent', displayName: '最近联系人', lastTimestamp: 99 },
+      { username: 'test', displayName: '示例联系人', lastTimestamp: timestamp - 60 },
+      { username: 'recent', displayName: '最近联系人', lastTimestamp: timestamp },
+      ...['林女士', '吴先生', '许同学', '程女士', '谢同学', '路先生', '王同学', '李先生', '夏女士', '陈同学'].map((name, i) =>
+        ({ username: 'extra' + i, displayName: name, lastTimestamp: timestamp - 3600 * (i + 1) })),
       { username: 'synthetic@chatroom', displayName: '模拟群', lastTimestamp: 200 }
     ] }),
-    getLatestMessages: async (id: string) => ({ success: true, messages: [{
-      localType: 1, isSend: 0, parsedContent: id === 'test' ? '模拟消息' : '最近消息',
+    getLatestMessages: async (id: string) => { reads++; return { success: true, messages: [{
+      localType: 1, isSend: 1, parsedContent: id === 'extra0' ? '上次报价 9800元' : '您好，想了解哪一项呢？', createTime: timestamp - 30, localId: 2
+    }, {
+      localType: 1, isSend: 0, parsedContent: id === 'test' ? '模拟消息，想周末预约检查' : id === 'extra0' ? '全飞秒多少钱' : '最近消息',
       createTime: timestamp, localId: 1
-    }] })
+    }] } }
   } as unknown as AssistantChats
   ipcMain.handle('config:get', (_, key: string) => values[key])
   ipcMain.handle('config:set', (_, key: string, value: unknown) => { values[key] = value })
@@ -119,11 +134,13 @@ async function smoke() {
     },
     probe: async () => titles,
     memoryStore,
+    clinicStore: new AssistantClinic(),
     copy: text => copied.push(text)
   })
   await main.loadFile(resolve(__dirname, '../dist/index.html'), { hash: '/home' })
   await wait('sidebar', () => match(main, 'a[href="#/backup"] + .assistant-nav'))
-  assert.equal(await run(main, 'document.querySelectorAll(".assistant-nav a").length'), 7)
+  assert.equal(await run(main, 'document.querySelectorAll(".assistant-nav a").length'), 9)
+  assert.equal(await run(main, 'document.querySelector(".assistant-nav").innerText.includes("AI 调试")'), false)
   assert.equal(await run(main, 'window.electronAPI.assistantFloating === undefined'), true)
   assistant.restore()
   const float = BrowserWindow.getAllWindows().find(win => win !== main)!
@@ -162,8 +179,11 @@ async function smoke() {
   gesture('mouseDown', 35, 35)
   gesture('mouseMove', 37, 35)
   gesture('mouseUp', 37, 35)
+  await wait('no history picker', () => match(float, '.reply-generic'))
+  assert.equal(requests.length, 0)
+  await click(float, '.reply-generic')
   await wait('stream', () => run(float, 'document.querySelector(".reply-content")?.textContent === "收到，"'))
-  assert.deepEqual(float.getSize(), [360, 372])
+  assert.deepEqual(float.getSize(), [384, 464])
   assert.equal(await run(float, 'document.querySelectorAll(".reply-choice:disabled").length'), 3)
   assert.equal(copied.length, 0)
   await wait('ready', () => match(float, '.ready'))
@@ -187,9 +207,38 @@ async function smoke() {
     entry.click()
   }
   const title = () => run(main, 'document.querySelector(".assistant-panel h1")?.textContent')
-  item('查看人物画像')
-  await wait('profile', () => main.isVisible() && match(main, '.reply-placeholder'))
-  assert.equal(await title(), '人物画像')
+  item('咨询者画像')
+  await wait('profile', async () => main.isVisible() && await title() === '咨询者画像')
+  item('医院知识库')
+  await wait('knowledge', () => match(main, '.clinic-filter'))
+  await click(main, '.clinic-row .assistant-primary')
+  await wait('edit knowledge', () => match(main, 'form.clinic-form'))
+  const input = (win: BrowserWindow, selector: string, value: string) => run(win, `(() => {
+    const node = document.querySelector(${JSON.stringify(selector)})
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, ${JSON.stringify(value)})
+    node.dispatchEvent(new Event(node.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}))
+  })()`)
+  await input(main, '[aria-label="资料标题"]', '模拟消息')
+  await input(main, '[aria-label="资料正文"]', '已审核的示例接待流程')
+  await click(main, '.clinic-check input')
+  await click(main, '.clinic-actions .assistant-primary')
+  await wait('saved', () => match(main, '.clinic-entry .enabled'))
+  await click(main, '.clinic-row .assistant-primary')
+  await wait('price form', () => match(main, 'form.clinic-form'))
+  await input(main, '.clinic-pair select', '价格')
+  await wait('price amount', () => match(main, 'form.clinic-form input[type=number]'))
+  await input(main, '[aria-label="资料标题"]', '全飞秒')
+  await input(main, 'form.clinic-form input[type=number]', '12000')
+  await input(main, '[aria-label="资料正文"]', '模拟报价，仅用于验证价格冲突')
+  await click(main, '.clinic-check input')
+  await click(main, '.clinic-actions .assistant-primary')
+  await wait('price saved', () => run(main, 'document.querySelectorAll(".clinic-entry .enabled").length === 2'))
+  await capture(main, 'knowledge')
+  await click(main, '.clinic-entry')
+  await wait('approved initially', () => match(main, '.clinic-check input:checked'))
+  await input(main, '[aria-label="资料正文"]', '修改后的示例范围')
+  await wait('approval cleared on change', () => match(main, '.clinic-check input:not(:checked)'))
+  await click(main, '.clinic-actions button:not(.clinic-delete):not(.assistant-primary)')
   for (const [label, heading] of [['标记当前会话', '会话标记'], ['话术列表', '话术列表'], ['推荐话术', '推荐话术'], ['打开回复助手', '助手概览']]) {
     item(label)
     await wait(heading, async () => await title() === heading)
@@ -219,6 +268,9 @@ async function smoke() {
   await wait('settings', () => match(main, '.assistant-panel [role=switch]'))
   await click(main, '.assistant-panel [role=switch]')
   await wait('context enabled', () => values.assistantUseChatHistory)
+  await input(main, '.clinic-count input', '4')
+  await click(main, '.clinic-count button')
+  await wait('configured limit', () => values.assistantRecentCount === 4)
   await capture(main, 'settings')
   await click(main, '.assistant-panel .assistant-primary')
   await wait('model settings', () => run(main, 'document.querySelector(".settings-body")?.innerText.includes("通用 API 地址")'))
@@ -231,50 +283,139 @@ async function smoke() {
   await wait('restore main', async () => main.isVisible() && await title() === '助手概览')
   assert.equal(BrowserWindow.getAllWindows().length, 2)
   assert.equal(requests.length, 1)
-  console.log('PASS existing sidebar, seven items, model settings, main window reuse, isolated preload')
+  console.log('PASS existing sidebar, nine items, model settings, main window reuse, isolated preload')
 
   await click(float, '.reply-surface')
-  await wait('current', () => match(float, '.ready .reply-source.current'))
-  assert.equal(await run(float, 'document.body.innerText.includes("当前私聊 · 示例联系人")'), true)
+  await wait('chooser', () => match(float, '.reply-person'))
+  assert.equal(await run(float, 'document.querySelectorAll(".reply-person").length'), 4)
+  assert.equal(await run(float, 'document.body.innerText.includes("模拟群")'), false)
+  assert.equal(reads, 0)
+  assert.equal(requests.length, 1)
+  await run(main, 'window.electronAPI.assistant.setRecentCount(10)')
+  await click(float, 'footer button')
+  await wait('refreshed limit', () => run(float, 'document.querySelectorAll(".reply-person").length === 10'))
+  await capture(float, 'people')
+  await input(float, '.reply-search input', '陈同学')
+  await wait('search outside recent', () => run(float, 'document.querySelector(".reply-person")?.innerText.includes("陈同学")'))
+  await input(float, '.reply-search input', '示例')
+  await wait('found', () => run(float, 'document.querySelector(".reply-person")?.innerText.includes("示例联系人")'))
+  await click(float, '.reply-person')
+  await wait('selected', () => match(float, '.ready .reply-source.selected'))
+  assert.equal(await run(float, 'document.body.innerText.includes("示例联系人")'), true)
+  assert.ok(requests[1].messages[1].content.includes('已审核的示例接待流程'))
   assert.equal(copied.length, 1)
   assert.ok(requests[1].messages[1].content.includes('模拟消息'))
   assert.ok(!requests[1].messages[1].content.includes('最近消息'))
   await capture(float, 'choices')
   await click(float, '.reply-choice:nth-child(2)')
   await wait('second copied', () => copied.length === 2)
-  assert.equal(copied[1], '你想先聊哪一部分？')
-  await wait('memory updated', async () => (await memoryStore.read('me', 'test'))?.summary === '合成摘要')
+  assert.equal(copied[1], '你想先聊哪一部分？\n我可以分开说明。')
+  await wait('memory updated', async () => (await memoryStore.read('me', 'test'))?.summary.startsWith('合成摘要'))
   const accountDir = resolve(memoryDir, readdirSync(memoryDir)[0])
   const sealed = readFileSync(resolve(accountDir, readdirSync(accountDir)[0]))
   assert.ok(!sealed.includes('合成摘要') && !sealed.includes('模拟消息'))
   assert.equal(await memoryStore.read('other', 'test'), undefined)
   await click(float, '.reply-dismiss')
   await wait('closed', () => match(float, '.idle'))
+  item('咨询者画像')
+  await wait('profile list', () => match(main, '.clinic-persons button'))
+  await click(main, '.clinic-persons button:nth-child(2)')
+  await wait('detected stage', () => run(main, 'document.querySelector(".profile-info")?.innerText.includes("预约咨询")'))
+  await click(main, '.profile-tabs button:last-child')
+  await wait('timeline', () => match(main, '.profile-event .profile-link'))
+  await click(main, '.profile-event .profile-link')
+  await wait('scoped source', () => run(main, 'document.querySelector(".profile-source")?.innerText.includes("想周末预约检查")'))
+  await capture(main, 'customer-timeline')
+  await click(main, '.profile-edit')
+  await wait('profile editor', () => match(main, '#profile-stage'))
+  await input(main, '#profile-stage', '已预约')
+  await input(main, '#profile-needs', '希望先核对周末的预约安排')
+  await wait('manual lock', () => match(main, '[aria-label="锁定咨询阶段"][aria-pressed=true]'))
+  await capture(main, 'customer-edit')
+  await click(main, '.profile-actions .assistant-primary')
+  await wait('updated projection', () => run(main, 'document.querySelector(".profile-info")?.innerText.includes("已预约")'))
+  await click(main, '.profile-complete')
+  await wait('handled', () => run(main, 'document.querySelector(".profile-complete")?.innerText.includes("重开")'))
+  assert.equal(requests.length, 3)
+  assert.equal(copied.length, 2)
+  assert.ok(!readFileSync(resolve(accountDir, readdirSync(accountDir)[0])).includes('核对周末的预约安排'))
+  await click(main, '.clinic-persons button:first-child')
+  await wait('empty contact', () => run(main, 'document.querySelector(".profile-edit")?.innerText.includes("手动建档")'))
+  assert.ok(!await run(main, 'document.querySelector(".profile-view").innerText.includes("希望先核对")'))
+  await click(main, '.profile-edit')
+  await wait('empty form', () => match(main, '#profile-summary'))
+  await input(main, '#profile-summary', '独立的模拟建档')
+  await click(main, '.profile-actions .assistant-primary')
+  await wait('manual creation', () => run(main, 'document.querySelector(".clinic-summary")?.innerText.includes("独立的模拟建档")'))
+  console.log('PASS profile source, manual creation, corrections, locks, follow-up, contact isolation')
   await click(float, '.reply-surface')
+  await wait('picker with history', () => match(float, '.reply-person'))
+  await click(float, '.reply-person:nth-child(2)')
   await wait('memory applied', () => match(float, '.ready'))
   await capture(float, 'choices-history')
   assert.ok(requests[3].messages[1].content.includes('合成摘要'))
+  const updated = JSON.parse(requests[3].messages[1].content)
+  assert.equal(updated.stage, '已预约')
+  assert.ok(updated.stageGuidance.includes('不重复邀约'))
+  assert.equal(updated.profile.needs, '希望先核对周末的预约安排')
+  assert.equal(updated.nextDone, true)
+  assert.ok(await run(float, 'document.querySelector(".reply-source").innerText.includes("客服锁定")'))
+  await capture(float, 'customer-stage')
   titles = ['模拟群']
-  await click(float, '.reply-retry')
-  await wait('group blocked', () => match(float, '.error'))
-  assert.ok(await run(float, 'document.body.innerText.includes("群聊")'))
+  await click(float, '.reply-back')
+  await wait('group not in choices', () => match(float, '.reply-person'))
+  assert.ok(!await run(float, 'document.body.innerText.includes("模拟群")'))
+  assert.ok(await run(float, 'document.body.innerText.includes("检测到群聊")'))
+  assert.equal(await match(float, '.reply-person em'), false)
   assert.equal(requests.length, 4)
-  titles = []
-  await click(float, '.reply-retry')
-  await wait('recent', () => match(float, '.reply-source.recent'))
-  assert.ok(await run(float, 'document.body.innerText.includes("最近私聊 · 最近联系人")'))
+  await click(float, '.reply-person')
+  await wait('other selected', () => match(float, '.reply-source.selected'))
+  assert.ok(await run(float, 'document.body.innerText.includes("最近联系人")'))
   await wait('request started', () => requests.length === 5)
   assert.ok(requests[4].messages[1].content.includes('最近消息'))
+  assert.ok(requests[4].messages[1].content.includes('独立的模拟建档'))
   assert.ok(!requests[4].messages[1].content.includes('合成摘要'))
   item('隐藏小窗')
   await delay(550)
   assert.equal(float.isVisible(), false)
   assert.equal(copied.length, 2)
-  assert.equal(await run(main, 'window.electronAPI.assistant.clearMemory()'), true)
+  item('咨询者画像')
+  await wait('profiles loaded', () => match(main, '.clinic-persons button'))
+  await click(main, '.clinic-persons button:nth-child(2)')
+  await wait('customer summary', () => match(main, '.clinic-summary'))
+  assert.ok(await run(main, 'document.querySelector(".clinic-customer").innerText.includes("确认方便到院的时间")'))
+  await capture(main, 'customer')
+  item('我的客服画像')
+  await wait('style enabled', () => match(main, '.clinic-row .assistant-primary:not(:disabled)'))
+  await click(main, '.clinic-row .assistant-primary')
+  await wait('style learned', () => run(main, 'document.querySelector(".clinic-row").innerText.includes("重新学习")'))
+  await capture(main, 'style')
+  assert.equal(requests.length, 5)
+  assert.equal(await run(main, 'window.electronAPI.assistant.clearMemory("other-account")'), false)
+  assert.equal(await run(main, 'window.electronAPI.assistant.getState().then(s => window.electronAPI.assistant.clearMemory(s.accountScope))'), true)
   assert.equal(await memoryStore.read('me', 'test'), undefined)
-  console.log('PASS current, memory, fallback, isolated contacts, group stop, clear')
+  console.log('PASS picker, memory, search, isolated contacts, group excluded, knowledge, learning, clear')
   assistant.showFloating()
   await wait('restore', () => float.isVisible() && match(float, '.idle'))
+  await click(float, '.reply-surface')
+  await wait('price picker', () => match(float, '.reply-person'))
+  await click(float, '.reply-person:nth-child(3)')
+  await wait('conflict', () => match(float, '.ready .price-notice'))
+  const notice = await run(float, 'document.querySelector(".price-notice").innerText')
+  assert.ok(notice.includes('9800') && notice.includes('12000') && notice.includes('不报价'))
+  const context = JSON.parse(requests[5].messages[1].content)
+  assert.equal(context.allowedPrice, null)
+  assert.ok(context.style.observed)
+  assert.ok(!requests[5].messages[1].content.includes('12000'))
+  assert.deepEqual(float.getSize(), [384, 548])
+  await capture(float, 'price')
+  await click(float, '.reply-choice:nth-child(2)')
+  await wait('copy without price or labels', () => copied.length === 3)
+  assert.equal(copied[2], '您想了解的是双眼的费用吗？\n我一起帮您确认包含哪些项目。')
+  await wait('price customer summary', async () => !!(await memoryStore.read('me', 'extra0')))
+  assert.equal((await memoryStore.read('me', 'extra0'))?.quotes?.[0].amount, '9800元')
+  assert.equal((await memoryStore.read('me', 'test')), undefined)
+  console.log('PASS approved price entry, history comparison, local style, copy without internal notice')
   float.destroy()
   assistant.restore()
   const recreated = BrowserWindow.getAllWindows().find(win => win !== main)!
@@ -282,9 +423,11 @@ async function smoke() {
   assert.deepEqual(recreated.getPosition(), [x - 36, y - 20])
   values.aiModelApiKey = ''
   await click(recreated, '.reply-surface')
+  await wait('picker without model', () => match(recreated, '.reply-person'))
+  await click(recreated, '.reply-person')
   await wait('unconfigured', () => match(recreated, '.error'))
-  assert.equal(requests.length, 5)
-  assert.equal(copied.length, 2)
+  assert.equal(requests.length, 7)
+  assert.equal(copied.length, 3)
   values.onboardingDone = false
   onboarding = new BrowserWindow({
     show: false,

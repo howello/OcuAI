@@ -4,7 +4,8 @@ import type { AssistantPoint, AssistantStatus } from '../../shared/assistant'
 import type { ConfigService } from '../services/config'
 
 const idle = { width: 72, height: 72 }
-const preview = { width: 360, height: 372 }
+const preview = { width: 384, height: 464 }
+const extended = { width: 384, height: 548 }
 const notice = { width: 320, height: 176 }
 
 // 始终保存收起时的位置，展开时向左上延伸。坐标是虚拟桌面的 DIP，可为负数。
@@ -97,8 +98,8 @@ export class FloatingWindow {
     }))
   }
 
-  resizeFor(state: AssistantStatus['state']) {
-    const size = state === 'idle' ? idle : state === 'done' || state === 'error' ? notice : preview
+  resizeFor(state: AssistantStatus['state'], price: boolean) {
+    const size = state === 'idle' ? idle : state === 'done' ? notice : price ? extended : state === 'error' ? notice : preview
     if (this.size === size) return
     this.size = size
     if (process.platform === 'win32') this.win?.setFocusable(size !== idle)

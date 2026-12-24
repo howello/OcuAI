@@ -8,7 +8,8 @@ function listen<T>(channel: string, callback: (value: T) => void) {
 }
 
 const assistantFloating: FloatingAssistantBridge = {
-  generate: () => ipcRenderer.invoke('assistant:generate'),
+  showContacts: () => ipcRenderer.invoke('assistant:showContacts'),
+  generate: key => ipcRenderer.invoke('assistant:generate', key),
   copyChoice: (requestId, index) => ipcRenderer.invoke('assistant:copyChoice', requestId, index),
   openSettings: () => ipcRenderer.invoke('assistant:openSettings'),
   cancel: () => ipcRenderer.invoke('assistant:cancel'),
