@@ -4,6 +4,9 @@ import { appendFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import * as fzstd from 'fzstd'
 import { expandHomePath } from '../utils/pathUtils'
+import type { WcdbConnectionTestResult } from '../../shared/wcdbConnection'
+import { initializationFailure } from './wcdbConnectionError'
+import { installWcdbTimeGuard, type WcdbTimeGuardResult } from './wcdbTimePolicy'
 
 //数据服务初始化错误信息，用于帮助用户诊断问题
 let lastDllInitError: string | null = null
@@ -48,6 +51,7 @@ export class WcdbCore {
   private logEnabled = false
   private lib: any = null
   private koffi: any = null
+  private timeGuard: WcdbTimeGuardResult | null = null
   private initialized = false
   private handle: number | null = null
   private currentPath: string | null = null
@@ -813,6 +817,22 @@ export class WcdbCore {
       this.lib = this.koffi.load(dllPath)
       this.writeLog('[bootstrap] koffi.load ok', true)
 
+      // 原生组件把到期时间硬编码在二进制中并调用 _time64 比较；只在当前进程的
+      // wcdb_api.dll 导入表上替换 _time64，不改系统时钟、不影响界面和其他软件。
+      if (dllPath.toLowerCase().endsWith('wcdb_api.dll')) {
+        try {
+          this.timeGuard = installWcdbTimeGuard(this.koffi, dllPath)
+          if (this.timeGuard.installed) {
+            this.writeLog(`[bootstrap] wcdb slow-time guard installed hooks=${this.timeGuard.hookCount} base=${this.timeGuard.baseAddress.toString(16)}`, true)
+          } else {
+            this.writeLog('[bootstrap] wcdb slow-time guard skipped: _time64 import not found', true)
+          }
+        } catch (e) {
+          this.timeGuard = null
+          this.writeLog(`[bootstrap] wcdb slow-time guard failed: ${String(e)}`, true)
+        }
+      }
+
       // InitProtection (Added for security)
       try {
         this.wcdbInitProtection = this.lib.func('int32 InitProtection(const char* resourcePath)')
@@ -1366,7 +1386,7 @@ export class WcdbCore {
   /**
    * 测试数据库连接
    */
-  async testConnection(accountDir: string, hexKey: string): Promise<{ success: boolean; error?: string; sessionCount?: number }> {
+  async testConnection(accountDir: string, hexKey: string): Promise<WcdbConnectionTestResult> {
     try {
       // 如果当前已经有相同参数的活动连接，直接返回成功
       if (this.handle !== null &&
@@ -1385,7 +1405,7 @@ export class WcdbCore {
         const initOk = await this.initialize()
         if (!initOk) {
           const detailedError = lastDllInitError || this.formatInitProtectionError(-2303)
-          return { success: false, error: detailedError }
+          return initializationFailure(detailedError)
         }
       }
 
@@ -1962,6 +1982,12 @@ export class WcdbCore {
    */
   shutdown(): void {
     this.close()
+  }
+
+  /** 卸载时间策略钩子（仅在模块卸载/测试清理时使用）。 */
+  disposeTimeGuard(): void {
+    try { this.timeGuard?.dispose() } catch { }
+    this.timeGuard = null
   }
 
   /**

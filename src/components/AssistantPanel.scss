@@ -1,0 +1,136 @@
+.assistant-panel {
+  --reply-accent: color-mix(in srgb, var(--primary) 68%, var(--text-primary));
+  --reply-soft: color-mix(in srgb, var(--primary) 10%, var(--bg-primary));
+  max-width: 850px;
+  margin-inline: auto;
+  min-height: 100%;
+  padding: 8px 8px 24px;
+  button {
+    font: inherit;
+    color: inherit;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 140ms, color 140ms;
+    &:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    &:disabled { cursor: default; opacity: .5; }
+  }
+
+  h1 { font-size: 24px; font-weight: 650; margin-bottom: 22px; }
+  h2 { font-size: 17px; font-weight: 600; }
+  h3 { font-size: 14px; font-weight: 600; }
+  p { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+  .assistant-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--bg-primary);
+    background: var(--reply-accent);
+    border-radius: 8px;
+    padding: 9px 16px;
+    &:hover { filter: brightness(.93); }
+    &:active { transform: translateY(1px); }
+  }
+
+  .assistant-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--reply-soft);
+    border-radius: 16px;
+    padding: 20px 26px;
+    overflow: hidden;
+    h2 { font-size: 19px; }
+    p { margin: 5px 0 13px; color: var(--reply-accent); }
+  }
+  .assistant-illustration {
+    position: relative;
+    display: grid;
+    place-items: center;
+    margin-right: 10%;
+    width: 78px;
+    height: 78px;
+    color: #fff;
+    border-radius: 50%;
+    background: linear-gradient(150deg, var(--primary), var(--primary-hover) 85%);
+    box-shadow: 0 8px 16px #00523e29, inset 0 1px 3px #ffffff42;
+    &::before, &::after {
+      content: '';
+      position: absolute;
+      inset: -22px;
+      border: 1px solid rgba(var(--primary-rgb), .22);
+      border-radius: inherit;
+    }
+    &::after { inset: -46px; opacity: .6; }
+    > svg:last-child { position: absolute; bottom: -11px; right: -10px; }
+  }
+  .assistant-model-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 10px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 13px;
+    padding: 16px 4px;
+    &:hover { color: var(--reply-accent); }
+    strong { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+    span { flex-shrink: 0; }
+    span:first-child { width: 7px; height: 7px; background: #c18130; border-radius: 50%; }
+    span.ready { background: #0b9672; }
+  }
+  .reply-heading { margin-block: 23px 15px; }
+  .reply-step {
+    display: flex;
+    gap: 13px;
+    margin-block: 15px;
+    > svg { color: var(--reply-accent); flex-shrink: 0; margin-top: 2px; }
+    p { margin-top: 3px; }
+  }
+  .reply-setting {
+    display: grid;
+    justify-items: start;
+    gap: 12px;
+    padding-block: 12px 24px;
+    strong { overflow-wrap: anywhere; }
+    + .reply-setting { border-top: 1px solid var(--border-color); padding-top: 24px; }
+  }
+  .reply-setting-title {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    button { background: #818a87; border-radius: 12px; padding: 3px; width: 40px; }
+    span { display: block; width: 17px; height: 17px; border-radius: 50%; background: white; }
+    [aria-checked=true] {
+      background: var(--reply-accent);
+      span { margin-left: auto; }
+    }
+  }
+  .reply-memory-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: center;
+    width: 100%;
+    font-size: 13px;
+    color: var(--text-secondary);
+    span { margin-right: auto; }
+    button { color: var(--reply-accent); }
+    button:hover { text-decoration: underline; }
+    .confirm-clear { color: #c8533a; }
+  }
+  .reply-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    justify-content: center;
+    min-height: 45vh;
+    gap: 12px;
+    svg { color: var(--reply-accent); }
+    button { margin-top: 10px; }
+  }
+}

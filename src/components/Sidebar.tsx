@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react'
-import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { Home, MessageSquare, BarChart3, FileText, Settings, Download, Aperture, UserCircle, Lock, LockOpen, ChevronUp, FolderClosed, Footprints, Users, ArchiveRestore, Sparkles } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import * as configService from '../services/config'
 import { onExportSessionStatus, requestExportSessionStatus } from '../services/exportBridge'
+import { activeAssistantItem, assistantMenu } from './assistantMenu'
 
 import './Sidebar.scss'
 
@@ -110,7 +111,13 @@ function Sidebar({ collapsed }: SidebarProps) {
   })
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false)
   const accountCardWrapRef = useRef<HTMLDivElement | null>(null)
+  const selectedAssistant = activeAssistantItem(location)
+  const assistantLink = useRef<HTMLAnchorElement>(null)
   const setLocked = useAppStore(state => state.setLocked)
+
+  useEffect(() => {
+    assistantLink.current?.scrollIntoView({ block: 'nearest' })
+  }, [selectedAssistant, collapsed])
 
   useEffect(() => {
     window.electronAPI.auth.verifyEnabled().then(setAuthEnabled)
@@ -316,14 +323,15 @@ function Sidebar({ collapsed }: SidebarProps) {
       <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
         <nav className="nav-menu">
           {/* 首页 */}
-          <NavLink
+          <Link
             to="/home"
-            className={`nav-item ${isActive('/home') ? 'active' : ''}`}
+            className={`nav-item ${isActive('/home') && !selectedAssistant ? 'active' : ''}`}
+            aria-current={isActive('/home') && !selectedAssistant ? 'page' : undefined}
             title={collapsed ? '首页' : undefined}
           >
             <span className="nav-icon"><Home size={20} /></span>
             <span className="nav-label">首页</span>
-          </NavLink>
+          </Link>
 
           {/* 聊天 */}
           <NavLink
@@ -433,7 +441,22 @@ function Sidebar({ collapsed }: SidebarProps) {
             <span className="nav-label">数据库备份</span>
           </NavLink>
 
-
+          <div className="assistant-nav" role="group" aria-label="回复助手">
+            <div className="assistant-nav-label" aria-hidden="true">回复助手</div>
+            {assistantMenu.map(item => {
+              const active = selectedAssistant === item
+              return (
+                <Link key={item.id} to={'/home?assistant=' + item.id}
+                  ref={active ? assistantLink : undefined}
+                  className={`nav-item ${active ? 'active' : ''}`}
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label} aria-current={active ? 'page' : undefined}>
+                  <span className="nav-icon"><item.icon size={19} /></span>
+                  <span className="nav-label">{item.label}</span>
+                </Link>
+              )
+            })}
+          </div>
         </nav>
 
         <div className="sidebar-footer">

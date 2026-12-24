@@ -7,6 +7,7 @@ import { autoUpdater } from 'electron-updater'
 import { readFile, writeFile, mkdir, rm, readdir, copyFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { ConfigService } from './services/config'
+import { registerAssistant } from './assistant'
 import { dbPathService } from './services/dbPathService'
 import { wcdbService } from './services/wcdbService'
 import { chatService } from './services/chatService'
@@ -74,6 +75,7 @@ const defaultUpdateTrack: 'stable' | 'preview' | 'dev' = (() => {
   return 'stable'
 })()
 let configService: ConfigService | null = null
+let assistant: ReturnType<typeof registerAssistant> | undefined
 const activeExportWorkers = new Map<string, Worker>()
 const activeExportTasks = new Set<string>()
 
@@ -2015,6 +2017,7 @@ function registerIpcHandlers() {
     if (key === 'updateChannel') {
       applyAutoUpdateChannel('settings')
     }
+    assistant?.configChanged(key)
     void messagePushService.handleConfigChanged(key)
     void insightService.handleConfigChanged(key)
     void groupSummaryService.handleConfigChanged(key)
@@ -2184,6 +2187,7 @@ function registerIpcHandlers() {
       }
     }
     configService?.clear()
+    assistant?.configChanged('clear')
     messagePushService.handleConfigCleared()
     insightService.handleConfigCleared()
     groupSummaryService.handleConfigCleared()
@@ -4065,6 +4069,7 @@ function registerIpcHandlers() {
       onboardingWindow.close()
     }
     showMainWindow()
+    assistant?.restore()
     return true
   })
 
@@ -4619,6 +4624,12 @@ app.whenReady().then(async () => {
   updateSplashProgress(20, '正在准备主窗口...')
   ensureWeChatRequestHeaderInterceptor()
   mainWindow = createWindow({ autoShow: false })
+  assistant = registerAssistant({
+    config: configService, chats: chatService,
+    mainWindow: () => mainWindow,
+    onboardingWindow: () => onboardingWindow,
+    navigateMain: focusMainWindowAndNavigateRoute
+  })
 
   const resolvedTrayIcon = resolveAppIconPath()
 
@@ -4635,6 +4646,8 @@ app.whenReady().then(async () => {
           }
         }
       },
+      { label: '显示助手小窗', click: () => assistant?.showFloating() },
+      { label: '打开回复助手', click: () => assistant?.open() },
       { type: 'separator' },
       {
         label: '退出',
@@ -4720,6 +4733,7 @@ app.whenReady().then(async () => {
     mainWindow?.hide()
   } else {
     mainWindow?.show()
+    assistant.restore()
   }
 
   // 依赖数据库的后台服务在窗口显示后再启动，避免与启动预热争抢数据库 worker
@@ -4761,6 +4775,7 @@ const shutdownAppServices = async (): Promise<void> => {
     // 销毁 tray 图标
     if (tray) { try { tray.destroy() } catch {} tray = null }
     // 通知窗使用 hide 而非 close，退出时主动销毁，避免残留窗口阻塞进程退出。
+    assistant?.destroy()
     destroyNotificationWindow()
     messagePushService.stop()
     insightService.stop()

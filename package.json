@@ -17,6 +17,8 @@
     "rebuild": "electron-rebuild",
     "dev": "node scripts/prepare-electron-runtime.cjs && vite",
     "typecheck": "tsc --noEmit",
+    "test:assistant": "node tests/run-assistant.cjs",
+    "test:assistant:desktop": "node tests/run-assistant.cjs --desktop",
     "build": "node scripts/clean-dist-electron.cjs && tsc && vite build && electron-builder",
     "preview": "vite preview",
     "electron:dev": "node scripts/prepare-electron-runtime.cjs && vite --mode electron",
@@ -260,6 +262,7 @@
     ],
     "afterPack": "scripts/after-pack.cjs",
     "asarUnpack": [
+      "dist-electron/AssistantChatProbe.exe",
       "node_modules/silk-wasm/**/*",
       "node_modules/sherpa-onnx-node/**/*",
       "node_modules/sherpa-onnx-*/*",

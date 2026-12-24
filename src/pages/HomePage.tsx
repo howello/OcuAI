@@ -1,6 +1,14 @@
+import { lazy } from 'react'
+import { useLocation } from 'react-router-dom'
+import { activeAssistantItem } from '../components/assistantMenu'
 import './HomePage.scss'
 
+const AssistantPanel = lazy(() => import('../components/AssistantPanel'))
+
 function HomePage() {
+  const assistant = activeAssistantItem(useLocation())
+  if (assistant) return <AssistantPanel tab={assistant} />
+
   return (
     <div className="home-page">
       <div className="home-glow animate-breath"></div>

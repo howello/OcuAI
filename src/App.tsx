@@ -368,6 +368,10 @@ function App() {
     }
   }, [navigate, isNotificationWindow])
 
+  useEffect(() => {
+    if (!isStandaloneWindow) window.electronAPI?.assistant?.setLocked(isLocked)
+  }, [isStandaloneWindow, isLocked])
+
   // 解锁后显示暂存的更新弹窗
   useEffect(() => {
     if (!isLocked && updateInfo?.hasUpdate && !showUpdateDialog && !isDownloading) {

@@ -2998,9 +2998,16 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
   const renderAiCommonTab = () => (
     <div className="tab-content">
       <div className="form-group">
+        <label>回复助手</label>
+        <span className="form-hint">使用下方模型生成回复。可在助手里显示小窗或设置聊天上下文。</span>
+        <button type="button" className="btn btn-secondary" onClick={() => window.electronAPI.assistant.open()}>
+          打开回复助手
+        </button>
+      </div>
+      <div className="form-group">
         <label>通用 API 地址</label>
         <span className="form-hint">
-          这是「AI 见解」与「AI 足迹总结」共享的模型接入配置。填写 OpenAI 兼容接口的 <strong>Base URL</strong>，末尾<strong>不要加斜杠</strong>。
+          「回复助手」「AI 见解」与「AI 足迹总结」共用此配置。填写 OpenAI 兼容接口的 <strong>Base URL</strong>，末尾<strong>不要加斜杠</strong>。
           程序会自动拼接 <code>/chat/completions</code>。
           <br />
           示例：<code>https://api.ohmygpt.com/v1</code> 或 <code>https://api.openai.com/v1</code>

@@ -1,5 +1,7 @@
 ﻿import { contextBridge, ipcRenderer } from 'electron'
 
+import type { AssistantBridge } from '../shared/assistant'
+
 type CloseConfirmPayload = {
   canMinimizeToTray: boolean
   restoreMethod?: 'tray' | 'dock'
@@ -7,6 +9,20 @@ type CloseConfirmPayload = {
 
 // 暴露给渲染进程的 API
 contextBridge.exposeInMainWorld('electronAPI', {
+  assistant: {
+    open: () => ipcRenderer.invoke('assistant:open'),
+    getState: () => ipcRenderer.invoke('assistant:getState'),
+    showFloating: () => ipcRenderer.invoke('assistant:showFloating'),
+    hideFloating: () => ipcRenderer.invoke('assistant:hideFloating'),
+    setUseChatHistory: enabled => ipcRenderer.invoke('assistant:setUseChatHistory', enabled),
+    clearMemory: () => ipcRenderer.invoke('assistant:clearMemory'),
+    setLocked: locked => ipcRenderer.send('assistant:setLocked', locked),
+    onStateChange: callback => {
+      const listener = () => callback()
+      ipcRenderer.on('assistant:stateChange', listener)
+      return () => ipcRenderer.removeListener('assistant:stateChange', listener)
+    }
+  } satisfies AssistantBridge,
   // 配置
   config: {
     get: (key: string) => ipcRenderer.invoke('config:get', key),

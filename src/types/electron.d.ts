@@ -314,6 +314,8 @@ export type CloseConfirmPayload = {
 }
 
 export interface ElectronAPI {
+  assistant: import('../../shared/assistant').AssistantBridge
+  assistantFloating?: import('../../shared/assistant').FloatingAssistantBridge
   window: {
     minimize: () => void
     maximize: () => void
@@ -529,7 +531,7 @@ export interface ElectronAPI {
     getDefault: () => Promise<string>
   }
   wcdb: {
-    testConnection: (dbPath: string, hexKey: string, wxid: string) => Promise<{ success: boolean; error?: string; sessionCount?: number }>
+    testConnection: (dbPath: string, hexKey: string, wxid: string) => Promise<import('../../shared/wcdbConnection').WcdbConnectionTestResult>
     open: (dbPath: string, hexKey: string, wxid: string) => Promise<boolean>
     close: () => Promise<boolean>
 

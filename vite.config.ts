@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron'
 import { resolve } from 'path'
+import { execFileSync } from 'node:child_process'
 
 const handleElectronOnStart = (options: { reload: () => void }) => {
   options.reload()
@@ -106,6 +107,14 @@ export default defineConfig({
         entry: 'electron/main.ts',
         onstart: handleElectronOnStart,
         vite: {
+          plugins: [{
+            name: 'assistant-chat-probe',
+            writeBundle() {
+              if (process.platform === 'win32') {
+                execFileSync(process.execPath, [resolve('scripts/build-assistant-probe.cjs')], { windowsHide: true, stdio: 'inherit' })
+              }
+            }
+          }],
           build: {
             outDir: 'dist-electron',
             rollupOptions: {
@@ -266,6 +275,15 @@ export default defineConfig({
                 codeSplitting: false
               }
             }
+          }
+        }
+      },
+      {
+        entry: 'electron/assistantPreload.ts',
+        onstart: handleElectronOnStart,
+        vite: {
+          build: {
+            outDir: 'dist-electron'
           }
         }
       },

@@ -1,6 +1,7 @@
 import { Worker } from 'worker_threads'
 import { join } from 'path'
 import { existsSync } from 'fs'
+import type { WcdbConnectionTestResult } from '../../shared/wcdbConnection'
 
 /**
  * Worker 消息接口
@@ -154,7 +155,7 @@ export class WcdbService {
   /**
    * 测试数据库连接
    */
-  async testConnection(accountDir: string, hexKey: string): Promise<{ success: boolean; error?: string; sessionCount?: number }> {
+  async testConnection(accountDir: string, hexKey: string): Promise<WcdbConnectionTestResult> {
     return this.callWorker('testConnection', { accountDir, hexKey })
   }
 

@@ -2580,7 +2580,8 @@ class ChatService {
     return null
   }
 
-  private async getMessagesByOffsetStable(
+  // 独立分页，不占用聊天页的游标。助手只对已打开的会话使用。
+  async getMessagesByOffsetStable(
     sessionId: string,
     offset: number,
     limit: number

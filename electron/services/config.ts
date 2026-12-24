@@ -92,6 +92,15 @@ interface ConfigSchema {
   exportWriteLayout: 'A' | 'B' | 'C'
   exportAutomationTaskMap: Record<string, unknown>
 
+  // AI 回复助手
+  assistantFloatingEnabled: boolean
+  assistantFloatingX?: number
+  assistantFloatingY?: number
+  assistantUseChatHistory: boolean
+  assistantMaxTokens: number
+  assistantTemperature: number
+  assistantTimeoutMs: number
+
   // AI 见解
   aiModelApiBaseUrl: string
   aiModelApiKey: string
@@ -244,6 +253,11 @@ export class ConfigService {
       wordCloudExcludeWords: [],
       exportWriteLayout: 'A',
       exportAutomationTaskMap: {},
+      assistantFloatingEnabled: true,
+      assistantUseChatHistory: false,
+      assistantMaxTokens: 360,
+      assistantTemperature: 0.7,
+      assistantTimeoutMs: 30_000,
       aiModelApiBaseUrl: '',
       aiModelApiKey: '',
       aiModelApiModel: 'gpt-4o-mini',

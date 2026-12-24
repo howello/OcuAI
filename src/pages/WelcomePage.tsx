@@ -111,7 +111,7 @@ function WelcomePage({ standalone = false }: WelcomePageProps) {
   }>>([])
   const [showWxidSelect, setShowWxidSelect] = useState(false)
   const wxidSelectRef = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<string | { initialization: string }>('')
   const [isConnecting, setIsConnecting] = useState(false)
   const [isDetectingPath, setIsDetectingPath] = useState(false)
   const [isScanningWxid, setIsScanningWxid] = useState(false)
@@ -736,7 +736,9 @@ function WelcomePage({ standalone = false }: WelcomePageProps) {
       const result = await window.electronAPI.wcdb.testConnection(dbPath, decryptKey, wxid)
       if (!result.success) {
         const errorMessage = result.error || 'WCDB 连接失败'
-        if (errorMessage.includes('-3001')) {
+        if (result.failureStage === 'initialization') {
+          setError({ initialization: errorMessage })
+        } else if (errorMessage.includes('-3001')) {
           const fallbackIssue = await findConfigIssueBeforeConnect()
           if (fallbackIssue) {
             setError(fallbackIssue.message)
@@ -1190,7 +1192,12 @@ function WelcomePage({ standalone = false }: WelcomePageProps) {
 
           {error && (
             <div className="error-message">
-              <div className="error-text">{error}</div>
+              <div className="error-text" role="alert">{typeof error === 'string' ? error : error.initialization}</div>
+              {typeof error !== 'string' && !isAddAccountMode && (
+                <button type="button" className="error-link-btn" onClick={() => window.electronAPI.assistant.open()}>
+                  仅打开回复助手（不读取聊天记录）
+                </button>
+              )}
               {isMac && error === lastDbKeyError && (
                 <button type="button" className="error-link-btn" onClick={openMacKeyFaq}>
                   查看 macOS 获取密钥排障指引

@@ -136,6 +136,30 @@
   position: relative;
 }
 
+.sidebar .assistant-nav {
+  flex: none;
+  border-top: 1px solid var(--border-color);
+  margin-top: 7px;
+  padding-top: 6px;
+
+  .assistant-nav-label {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    margin: 4px 14px 6px;
+  }
+}
+
+.sidebar.collapsed .assistant-nav-label { display: none; }
+
+@media (max-height: 970px) {
+  .sidebar .nav-menu .nav-item { padding-block: 7px; }
+}
+
+@media (max-height: 895px) {
+  .sidebar .nav-menu .nav-item { padding-block: 5px; }
+}
+
 .nav-label {
   font-size: 14px;
   font-weight: 500;
