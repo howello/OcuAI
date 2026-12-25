@@ -32,12 +32,16 @@ export function accountKey(account: string) {
 }
 
 // 只索引名字和标识。不保留会话摘要，重名或群名不能让某个私聊被误标为当前聊天。
+function cleanTitle(name?: string) {
+  return clean(name).replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/gu, '$1')
+}
+
 function indexTitles(sessions: ChatSession[], contacts: ContactInfo[]) {
   const ids = new Map<string, string>()
   const groups = new Set<string>()
   const add = (id: string, group: boolean, values: (string | undefined)[]) => {
     for (const value of values) {
-      const name = clean(value)
+      const name = cleanTitle(value)
       if (!name) continue
       if (group) groups.add(name)
       ids.set(name, ids.has(name) && ids.get(name) !== id ? '' : id)
@@ -48,7 +52,7 @@ function indexTitles(sessions: ChatSession[], contacts: ContactInfo[]) {
   }
   for (const s of sessions) add(s.username, s.username.endsWith('@chatroom'), [s.displayName, s.username])
   return (titles: string[]) => {
-    const names = titles.map(clean).filter(Boolean)
+    const names = titles.map(cleanTitle).filter(Boolean)
     const groupDetected = names.some(name => groupTitle(name) || groups.has(name))
     const matches = new Set(names.filter(name => ids.has(name)).map(name => ids.get(name)))
     return { groupDetected, activeId: !groupDetected && matches.size === 1 ? [...matches][0] : undefined }
@@ -68,12 +72,12 @@ export function listPeople(sessions: ChatSession[], contacts: ContactInfo[], acc
     if (seen.has(id) || !isPersonal(session, account, contact) || !(session.lastTimestamp > 0)) continue
     seen.add(id)
     const name = contact?.remark || contact?.displayName || session.displayName || id
-    duplicate.set(clean(name), (duplicate.get(clean(name)) || 0) + 1)
+    duplicate.set(cleanTitle(name), (duplicate.get(cleanTitle(name)) || 0) + 1)
     result.push({ key: accountKey(account + '\0' + id), sessionId: id, name, last: session.lastTimestamp })
   }
   for (const person of result) {
     person.active = person.sessionId === activeId
-    if ((duplicate.get(clean(person.name)) || 0) > 1) person.hint = '同名 · ' + person.sessionId.slice(-6)
+    if ((duplicate.get(cleanTitle(person.name)) || 0) > 1) person.hint = '同名 · ' + person.sessionId.slice(-6)
   }
   return result.sort((a, b) => b.last - a.last)
 }
@@ -97,7 +101,8 @@ async function readDirectory(chats: AssistantChats, account: string, signal: Abo
 
 export async function fetchPicker(chats: AssistantChats, account: string, signal: AbortSignal) {
   const { sessions, contacts } = await readDirectory(chats, account, signal)
-  return { people: listPeople(sessions, contacts, account), match: indexTitles(sessions, contacts) }
+  const people = listPeople(sessions, contacts, account)
+  return { people, byKey: new Map(people.map(p => [p.key, p])), match: indexTitles(sessions, contacts) }
 }
 
 export async function fetchPeople(chats: AssistantChats, account: string, signal: AbortSignal) {

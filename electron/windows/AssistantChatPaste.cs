@@ -14,7 +14,8 @@ internal static partial class AssistantChatPaste
     internal enum Result {
         Ok = 0, Stopped = 1, Changed = 2, Window = 10, Foreground = 11, EditorMissing = 12,
         Focus = 13, KeysHeld = 14, InputRejected = 15, Covered = 16, Moved = 17, NoTextCursor = 18,
-        OtherControls = 19, Layout = 20, RenderMissing = 21, TooSmall = 22, PositionUnavailable = 23
+        OtherControls = 19, Layout = 20, RenderMissing = 21, TooSmall = 22, PositionUnavailable = 23,
+        Unconfirmed = 24, SearchResult = 25, SearchUnavailable = 26
     }
     delegate bool EnumProc(IntPtr hwnd, IntPtr state);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr state);
@@ -135,6 +136,11 @@ internal static partial class AssistantChatPaste
             type = 0;
             payload = new Payload { mouse = new Mouse { flags = mouseFlags } };
         }
+        internal static Input Character(char value, bool up) {
+            var key = new Input(0, up ? 6u : 4u);
+            key.payload.keyboard.scan = value;
+            return key;
+        }
         internal ushort Key { get { return payload.keyboard.key; } }
         internal uint Flags { get { return payload.keyboard.flags; } }
     }
@@ -145,6 +151,21 @@ internal static partial class AssistantChatPaste
         // Ctrl+End collapses an existing selection at the end of the draft. No select-all or Enter.
         return new[] { new Input(ctrl, 0), new Input(end, extended), new Input(end, extended | up),
                        new Input(v, 0), new Input(v, up), new Input(ctrl, up) };
+    }
+
+    internal static Input[] ReplaceAndPaste() {
+        return new[] { new Input(0x11, 0), new Input(0x41, 0), new Input(0x41, 2),
+                       new Input(0x56, 0), new Input(0x56, 2), new Input(0x11, 2) };
+    }
+
+    static bool NeedsNewline(AutomationElement input) {
+        object pattern;
+        if (input != null && input.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
+            var first = ((TextPattern)pattern).DocumentRange.GetText(1);
+            return !String.IsNullOrEmpty(first);
+        }
+        // Without a readable text range retain the entire draft and separate the candidate.
+        return true;
     }
 
     static bool KeysHeld() {
@@ -163,10 +184,24 @@ internal static partial class AssistantChatPaste
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return Result.Stopped;
         SetThreadDpiAwarenessContext(new IntPtr(-4)); // per-monitor DPI, physical screen coordinates
         uint sequence = GetClipboardSequenceNumber();
-        IntPtr window = MainWindow();
-        if (sequence == 0 || window == IntPtr.Zero) return Result.Window;
-        uint pid = Owner(window);
+        var command = (Console.ReadLine() ?? "").Split(' ');
+        if (command.Length != 4 || command[0] != "TARGET") return Result.Stopped;
+        bool locate = command[1] == "1", append = command[2] == "1";
+        string target = Encoding.UTF8.GetString(Convert.FromBase64String(command[3]));
+        if (target.Length > 100 || !Matches(target, target, false)) return Result.Unconfirmed;
+        IntPtr main = MainWindow();
+        if (sequence == 0 || main == IntPtr.Zero) return Result.Window;
+        uint pid = Owner(main);
+        IntPtr window = ChooseWindow(main, pid, target, locate);
+        if (window == IntPtr.Zero) return Result.Unconfirmed;
         if (pid == 0 || !Activate(window)) return Result.Foreground;
+        if (!Header(window, main, pid, target)) {
+            if (!locate || window != main) return Result.Unconfirmed;
+            var status = Search(main, pid, target, sequence);
+            if (status != Result.Ok) return status;
+            Thread.Sleep(300);
+            if (!Header(window, main, pid, target)) return Result.Unconfirmed;
+        }
         AutomationElement root = null, input = null;
         bool noControls = false;
         // Restoring from the tray can briefly expose an empty Qt window.
@@ -196,12 +231,18 @@ internal static partial class AssistantChatPaste
             var result = FocusSurface(window, pid, sequence, out canvasFocus);
             if (result != Result.Ok) return result;
         }
+        if (!Header(window, main, pid, target)) return Result.Unconfirmed;
+        if (append && NeedsNewline(input)) {
+            if (GetClipboardSequenceNumber() != sequence || !Permit("PREFIX", "UPDATED")) return Result.Changed;
+            sequence = GetClipboardSequenceNumber();
+            if (sequence == 0) return Result.Changed;
+        }
         if (!Permit("READY", "PASTE")) return Result.Stopped;
         if (input != null) {
             if (!Usable(input, root.Current.BoundingRectangle, pid) || !Focused(window, input)) return Result.Focus;
         } else if (canvasFocus == IntPtr.Zero || SurfaceFocus(window, pid) != canvasFocus) return Result.Focus;
         if (KeysHeld()) return Result.KeysHeld;
-        var keys = AppendAndPaste();
+        var keys = append ? AppendAndPaste() : ReplaceAndPaste();
         if (GetClipboardSequenceNumber() != sequence) return Result.Changed;
         if (Owner(window) != pid || GetForegroundWindow() != window) return Result.Foreground;
         return SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(Input))) == keys.Length ? Result.Ok : Result.InputRejected;

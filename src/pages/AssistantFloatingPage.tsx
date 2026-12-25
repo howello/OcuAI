@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
-import { ChevronLeft, ChevronRight, Search, Check, CircleAlert, Copy, GripHorizontal, LoaderCircle, RotateCw, Settings2, X } from 'lucide-react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { ChevronRight, CircleCheck, Clock3, Copy, GripHorizontal, LoaderCircle, Pin, PinOff, RotateCw, Search, Settings2, X } from 'lucide-react'
 import type { AssistantPoint, AssistantStatus } from '../../shared/assistant'
+import { emptyQueue, queueTime, type QueueView } from '../../shared/assistantQueue'
 import { splitReplies, strategies } from '../../shared/clinic'
 import { AssistantMark } from '../components/AssistantMark'
 import './AssistantFloatingPage.scss'
 
 const api = window.electronAPI.assistantFloating!
 const canPaste = navigator.platform.startsWith('Win')
+type Mode = 'auto' | 'todo' | 'pending' | 'recent'
 
 function contactTime(value: number) {
   const date = new Date(value > 1e12 ? value : value * 1000)
@@ -17,42 +19,64 @@ function contactTime(value: number) {
 
 export default function AssistantFloatingPage() {
   const [search, setSearch] = useState('')
-  const selected = useRef('')
-  const [status, setStatus] = useState<AssistantStatus>({ state: 'idle' })
+  const [mode, setMode] = useState<Mode>('auto')
+  const [main, setMain] = useState<AssistantStatus>({ state: 'idle' })
+  const [queue, setQueue] = useState<QueueView>(emptyQueue)
   const [reply, setReply] = useState('')
-  const [waiting, setWaiting] = useState(0)
+  const [now, setNow] = useState(Date.now)
   const drag = useRef<{ start: AssistantPoint; origin: Promise<AssistantPoint> } | null>(null)
   const moved = useRef(false)
-  const openedAt = useRef<number | undefined>(undefined)
-
-  useLayoutEffect(() => {
-    if (openedAt.current === undefined || status.state !== 'picker') return
-    if (import.meta.env.DEV) console.debug('[Assistant] 选人面板', {
-      ms: Math.round(performance.now() - openedAt.current), count: status.people.length
-    })
-    openedAt.current = undefined
-  }, [status])
-
+  const closing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const current = queue.rows.find(person => person.key === queue.selected)
+  const status = queue.detail || main
+  const pasting = status.state === 'pasting'
+  const stopClose = () => {
+    clearTimeout(closing.current)
+    closing.current = undefined
+  }
+  const leave = () => {
+    if (!current || pasting || closing.current || drag.current) return
+    closing.current = setTimeout(() => {
+      closing.current = undefined
+      void api.queueAction('close', current.key)
+    }, 3000)
+  }
   useEffect(() => {
+    let dirty = false
+    const offQueue = api.onQueue(next => { dirty = true; setQueue(next) })
+    void api.getQueue().then(next => { if (!dirty && next) setQueue(next) })
+    const offSide = api.onSide(side => setQueue(old => ({ ...old, side })))
     const offStream = api.onStream(delta => setReply(text => text + delta))
-    const offWaiting = api.onWaiting(setWaiting)
     const offStatus = api.onStatus(next => {
-      if ('target' in next && next.target?.autoKey) selected.current = next.target.autoKey
-      if (next.state === 'idle' || next.state === 'picker') selected.current = ''
+      if (next.state === 'idle') { setSearch(''); setMode('auto') }
       setReply('')
-      setStatus(next)
+      setMain(next)
     })
+    return () => { dirty = true; offStream(); offStatus(); offSide(); offQueue(); stopClose() }
+  }, [])
+  useEffect(() => {
+    stopClose()
+    if (current) {
+      setMode(current.pendingAt ? 'pending' : 'todo')
+      setSearch('')
+      document.querySelector('.reply-person.chosen')?.scrollIntoView({ block: 'nearest' })
+    }
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') void api.cancel()
+      if (event.key === 'Escape' && !pasting) {
+        if (current) void api.queueAction('close', current.key)
+        else void api.cancel()
+      }
     }
     window.addEventListener('keydown', key)
-    return () => {
-      offStream()
-      offWaiting()
-      offStatus()
-      window.removeEventListener('keydown', key)
-    }
-  }, [])
+    return () => { stopClose(); window.removeEventListener('keydown', key) }
+  }, [current?.key, current?.pendingAt, pasting])
+  const idle = main.state === 'idle'
+  useEffect(() => {
+    if (idle) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 5000)
+    return () => clearInterval(timer)
+  }, [idle])
 
   function startDrag(event: PointerEvent<HTMLElement>) {
     if (event.button !== 0 || !event.isPrimary) return
@@ -74,145 +98,168 @@ export default function AssistantFloatingPage() {
   const dragEvents = {
     onPointerDown: startDrag, onPointerMove: move, onLostPointerCapture: () => { drag.current = null }
   }
-  const generating = status.state === 'generating'
-  const pasting = status.state === 'pasting'
-  const picking = status.state === 'picker' || status.state === 'loading'
+
+  const picker = main.state === 'picker' ? main : undefined
+  const openPicker = (force = false) => { setSearch(''); void api.showContacts(force) }
   const target = 'target' in status ? status.target : undefined
-  const title = picking ? '选择咨询者' : status.state === 'error' ? '请先核对'
-    : pasting ? '正在定位微信输入框…' : status.state !== 'done' ? target?.name || '正在读取对话…'
-    : status.delivery === 'requested' ? '已请求粘贴，请核对' : status.delivery === 'manual' ? '已复制，请手动粘贴'
-    : status.delivery === 'changed' ? '剪贴板已变化，已停止' : '已复制'
-  const partial = splitReplies(reply)
-  const openPicker = (refresh = false) => {
-    openedAt.current = performance.now()
+  const partial = splitReplies(current ? queue.partial || '' : reply)
+  const pending = queue.rows.filter(p => p.pendingAt)
+  const todo = queue.rows.filter(p => !p.pendingAt)
+  const overdue = pending.filter(p => p.overdue).length
+  const generic = !idle && !picker && main.state !== 'loading'
+  const detail = !!current || generic
+  const tab = mode === 'auto' ? todo.length ? 'todo' : pending.length ? 'pending' : 'recent' : mode
+  const setTab = (next: Mode) => {
+    if (pasting) return
+    stopClose()
+    void api.queueAction('close')
+    setMode(next)
     setSearch('')
-    void api.showContacts(refresh)
+    if (picker?.query) api.filterContacts('')
   }
-  const generate = (id: string) => {
-    selected.current = id
-    void api.generate(id)
+  const visible = picker?.query === search ? picker.people : []
+  const mayPaste = canPaste && !!current && queue.options.autoPaste && queue.options.draft !== 'copy'
+  const count = todo.length + pending.length
+  const action = (op: 'pin' | 'next' | 'refresh' | 'adopt' | 'close') => {
+    stopClose()
+    void api.queueAction(op, current?.key)
   }
-  const query = search.trim().toLowerCase()
-  const filtering = status.state === 'picker' && status.query !== search
-  const visible = status.state === 'picker' && !filtering ? status.people : []
   return (
-    <div className={'reply-float ' + status.state} onContextMenu={event => {
-      event.preventDefault()
-      void api.showMenu()
-    }}>
-      {status.state === 'idle' ? (
-        <button className="reply-surface" aria-label="选择咨询者" title="选择咨询者 · 右键打开菜单 · 拖动调整位置"
+    <div className={['reply-float', idle ? 'idle' : status.state, queue.side, detail ? 'split' : ''].join(' ')}
+      onPointerMove={event => {
+        const el = event.target as HTMLElement
+        if (el.closest('.reply-card,.chosen,.reply-bridge')) stopClose()
+        else leave()
+      }}
+      onPointerLeave={leave}
+      onContextMenu={event => { event.preventDefault(); stopClose(); void api.showMenu() }}>
+      {idle ? (
+        <button className="reply-surface" aria-label="选择咨询者" title={overdue ? overdue + ' 位待发送超时' : '查看接待队列 · 右键打开菜单 · 拖动调整位置'}
           {...dragEvents} onClick={event => { if (!event.detail || !moved.current) openPicker() }}>
           <AssistantMark size="fill" />
+          {count > 0 && <span className={'reply-badge' + (overdue ? ' overdue' : '')}>{overdue ? '! ' + overdue : count}</span>}
         </button>
-      ) : (
-        <section className="reply-panel">
+      ) : (<>
+        <section className="reply-panel reply-rail">
           <header>
-            {!picking && !pasting && status.state !== 'done' &&
-              <button className="reply-back" title="重新选人" aria-label="重新选人" onClick={() => openPicker()}><ChevronLeft size={18}/></button>}
             <div className="reply-drag" {...dragEvents}>
-              {status.state === 'error' ? <CircleAlert size={18} /> : status.state === 'done' ? <Check size={18} /> :
-                generating || pasting || status.state === 'loading' ? <LoaderCircle className="reply-spinner" size={17} /> : <AssistantMark size={20} />}
-              <strong role="status" title={title}>{title}</strong>
-              <GripHorizontal size={15} className="reply-grip" />
+              <AssistantMark size={23}/><strong>睛灵 AI</strong><GripHorizontal size={15} className="reply-grip"/>
             </div>
-            <button title="助手设置" aria-label="助手设置" onClick={() => api.openSettings()}><Settings2 size={16} /></button>
-            <button className="reply-dismiss" title={generating ? '取消生成' : '收起'} aria-label={generating ? '取消生成' : '收起'}
-              onClick={() => api.cancel()}><X size={17} /></button>
+            <button title="助手设置" aria-label="助手设置" disabled={pasting} onClick={() => api.openSettings()}><Settings2 size={16}/></button>
+            <button className="reply-dismiss" title="收起小窗" aria-label="收起小窗" onClick={() => api.cancel()}><X size={17}/></button>
           </header>
-          {target?.price && status.state !== 'done' && !pasting && (
-            <aside className="price-notice">
-              <strong>{target.price.reason} · 不报价</strong>
-              <div>历史　{target.price.history}</div>
-              <div>院内　{target.price.current}</div>
-            </aside>
-          )}
-          {status.state === 'loading' ? <div className="reply-message">正在载入最近私聊…</div>
-            : status.state === 'picker' ? status.history ? (
-              <>
-                <label className="reply-search">
-                  <Search size={15}/>
-                  <input aria-label="搜索私聊" placeholder="搜索全部私聊" value={search} maxLength={80}
-                    onChange={e => { setSearch(e.target.value); api.filterContacts(e.target.value) }} autoFocus />
-                </label>
-                <div className="picker-count">{query ? '匹配的联系人' : '最近联系'} · {visible.length}</div>
-                <div className="reply-people" key={query}>
-                  {visible.map(person => (
-                    <button key={person.key} className="reply-person" onClick={() => generate(person.key)}>
-                      <span className="reply-avatar">{Array.from(person.name)[0]}</span>
-                      <strong title={person.name}>{person.name}</strong>
-                      {person.hint && <small>{person.hint}</small>}
-                      {person.active && <em>微信当前</em>}
-                      <time>{contactTime(person.last)}</time>
-                      <ChevronRight size={14}/>
-                    </button>
-                  ))}
-                  {!visible.length && !filtering && <div className="reply-empty">{query ? '没有匹配的联系人' : '暂无可用私聊，请检查账号及聊天数据'}</div>}
-                </div>
-                <footer><span role="status">{status.groupDetected ? '检测到群聊，已停止生成。请另选私聊。' :
-                  waiting ? '另有 ' + waiting + ' 位联系人等待拟稿' : '选中联系人后生成三条回复'}</span>
-                  <button onClick={() => openPicker(true)}>刷新</button></footer>
-              </>
-            ) : (
-              <div className="reply-welcome">
-                <AssistantMark size={36}/>
-                <strong>尚未启用聊天历史</strong>
-                <p>开启后可选择咨询者，结合最近对话和历史摘要生成回复。</p>
-                <button className="reply-setup" onClick={() => api.openSettings()}>打开助手设置</button>
-                <button className="reply-generic" onClick={() => generate('')}>试用通用回复</button>
+          {main.state === 'loading' ? <div className="reply-message">正在载入最近私聊…</div>
+            : picker?.history || current ? <>
+              <div className="reply-tabs">
+                {(['todo','pending','recent'] as const).map(id => (
+                  <button type="button" key={id} disabled={pasting} aria-pressed={id === tab} onClick={() => setTab(id)}>
+                    {id === 'todo' ? '待回复 ' + todo.length : id === 'pending' ? '待发送 ' + pending.length : '最近私聊'}
+                  </button>
+                ))}
               </div>
-            ) : pasting ? (
-              <div className="reply-message">已复制，正在定位微信输入框。请暂时不要移动鼠标。</div>
-            ) : (
-              <>
-                {status.state === 'error' || status.state === 'done' ? (
-                  <div className="reply-message">{status.state === 'error' ? status.message : status.choice}</div>
-                ) : (
-                  <>
-                    <div className={'reply-source ' + (target?.source || '')}>
-                      {target?.autoKey && '新消息 · '}
-                      {target?.warning || (!target ? '正在核对会话与院内资料' : target.source === 'general' ? '未使用聊天记录' :
-                        target.stage + (target.stageLocked ? ' · 客服锁定' : '') + ' · ' + (target.hasMemory ? '已参考历史摘要' : '参考近期对话'))}
-                    </div>
-                    <div className="reply-options">
-                      {strategies.map((label, index) => {
-                        const line = status.state === 'ready' ? status.choices[index] : partial[index]
-                        return (
-                          <div key={index} className="reply-choice-row">
-                            <button className="reply-choice" disabled={status.state !== 'ready'}
-                              title={status.state === 'ready' ? canPaste ? '复制并粘贴到微信当前聊天，不切换联系人、不发送' : '点击复制整段' : undefined}
-                              onClick={() => { if (status.state === 'ready') void api.copyChoice(status.requestId, index, canPaste) }}>
-                              <span className="reply-strategy">{label}{canPaste && status.state === 'ready' && <small>粘贴到微信当前聊天</small>}</span>
-                              {line ? <span className="reply-content">{line}</span> : <span className="reply-wait" />}
-                            </button>
-                            {canPaste && status.state === 'ready' && (
-                              <button className="reply-copy" aria-label={'仅复制' + label} title="仅复制整段，不打开微信"
-                                onClick={() => void api.copyChoice(status.requestId, index)}>
-                                <Copy size={13} />仅复制
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </>
-                )}
-                <footer>
-                  {waiting > 0 && status.state !== 'done' ?
-                    <button title="跳过当前内容，处理下一位联系人" onClick={() => api.cancel()}>下一位 · {waiting} 人等待</button> :
-                    <span>{generating ? '正在生成…' : status.state === 'ready' ? canPaste ? '不切换联系人，请先核对微信' : '核对后点击复制整段'
-                      : status.state === 'done' && status.pasteHint ? status.pasteHint
-                      : status.state === 'done' && status.delivery === 'requested' ? '请核对联系人和草稿，手动发送' : '不会自动发送'}</span>}
-                  {status.state !== 'done' && (
-                    <button className="reply-retry" onClick={() => target ? generate(selected.current) : openPicker()}>
-                      <RotateCw size={13} />{target ? '重新生成' : '重新选人'}
-                    </button>
-                  )}
-                </footer>
-              </>
-            )}
+              {tab === 'recent' && <label className="reply-search">
+                <Search size={15}/><input aria-label="搜索私聊" placeholder="搜索全部私聊" value={search} maxLength={80}
+                  onChange={event => { setMode('recent'); setSearch(event.target.value); api.filterContacts(event.target.value) }}/>
+              </label>}
+              <div className="reply-people" key={tab}>
+                {tab === 'recent' ? visible.map(person => (
+                  <button key={person.key} className="reply-person" disabled={pasting} onClick={() => api.generate(person.key)}>
+                    <span className="reply-avatar">{Array.from(person.name)[0]}</span>
+                    <strong title={person.name}>{person.name}</strong>
+                    {person.hint && <small>{person.hint}</small>}
+                    {person.active && <em>微信当前</em>}
+                    <time>{contactTime(person.last)}</time><ChevronRight size={14}/>
+                  </button>
+                )) : (tab === 'pending' ? pending : todo).map(person => {
+                  const chosen = current?.key === person.key
+                  return <button key={person.key} className={'reply-person task' + (chosen ? ' chosen' : '')}
+                    aria-pressed={chosen} disabled={pasting} onPointerEnter={() => { if (chosen) stopClose() }}
+                    onClick={() => { stopClose(); void api.queueAction('select', person.key) }}>
+                    <span className="reply-avatar">{Array.from(person.name)[0]}</span>
+                    <span className="task-info">
+                      <span>{person.pinned && <Pin size={12}/>}<strong title={person.name}>{person.name}</strong>
+                        {person.hint && <small>{person.hint}</small>}
+                        <em className={person.overdue || person.state === '有补充' ? 'alert' : ''}>
+                          {person.state === '已生成' ? <CircleCheck size={11}/> : person.state === '生成中' ? <LoaderCircle className="reply-spinner" size={11}/> : <Clock3 size={11}/>}
+                          {person.overdue ? '发送超时' : person.state}
+                        </em>
+                        <time>{queueTime(person.pendingAt ? (now - person.pendingAt) / 1000 : now / 1000 - person.since)}</time>
+                      </span>
+                      <span className="task-preview">{person.preview || '点击查看'}</span>
+                    </span>
+                  </button>
+                })}
+                {(tab === 'recent' ? !visible.length && picker?.query === search : !(tab === 'pending' ? pending : todo).length) &&
+                  <div className="reply-empty">{tab === 'recent' ? '暂无匹配私聊' : tab === 'pending' ? '暂无待发送的回复' : '暂无待回复的客户'}</div>}
+              </div>
+              <footer><span role="status" className={overdue ? 'attention' : ''}>{queue.notice || (overdue ? overdue + ' 位待发送超时，请核对微信'
+                : tab === 'recent' && picker?.groupDetected ? '检测到群聊，请另选私聊' : tab === 'pending' ? '核对微信草稿后手动发送'
+                : tab === 'recent' ? '选择一位咨询者' : todo.filter(p => p.state === '已生成').length + ' 人已生成 · ' + todo.filter(p => p.state === '排队中').length + ' 人排队')}</span>
+                {tab === 'recent' && <button onClick={() => openPicker(true)}>刷新</button>}</footer>
+            </> : <div className="reply-welcome">
+              <AssistantMark size={36}/><strong>尚未启用聊天历史</strong>
+              <p>开启后可选择咨询者，结合最近对话和历史摘要生成回复。</p>
+              <button className="reply-setup" onClick={() => api.openSettings()}>打开助手设置</button>
+              <button className="reply-generic" onClick={() => api.generate('')}>试用通用回复</button>
+            </div>}
         </section>
-      )}
+        {detail && <>
+          <div className="reply-bridge" onPointerEnter={stopClose}/>
+          <section className="reply-panel reply-card" onPointerEnter={stopClose}>
+            <header>
+              <strong role="status">{current ? [current.name,current.hint].filter(Boolean).join(' · ') : target?.name || '回复助手'}</strong>
+              {target?.stage && <em>{target.stage}{target.stageLocked && ' · 客服锁定'}</em>}
+              <div style={{flex:1}}/>
+              {current && !current.pendingAt && queue.options.allowPin &&
+                <button title={current.pinned ? '取消置顶' : '置顶客户'} disabled={pasting} onClick={() => action('pin')}>
+                  {current.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button>}
+              <button className="reply-back" aria-label="收起回复卡片" disabled={pasting}
+                onClick={() => current ? action('close') : openPicker()}><X size={17}/></button>
+            </header>
+            {target?.price && <aside className="price-notice">
+              <strong>{target.price.reason} · 不报价</strong>
+              <div>历史　{target.price.history}</div><div>院内　{target.price.current}</div>
+            </aside>}
+            {current?.preview && <p className="reply-last">{current.preview}</p>}
+            {current?.state === '有补充' && <div className="reply-news">
+              客户补充了消息，原候选仍可用
+              <button disabled={pasting} onClick={() => action(queue.replacement ? 'adopt' : 'refresh')}>{queue.replacement ? '切换新回复' : '更新回复'}</button>
+            </div>}
+            {pasting ? <div className="reply-message">正在核对微信和输入框，请暂时不要移动鼠标。</div>
+              : status.state === 'done' ? <div className="reply-message">{current ? '已请求粘贴，请在微信核对并手动发送。' : '已复制'}</div>
+              : status.state === 'error' ? <div className="reply-message">{status.message}</div>
+              : <>
+                <div className={'reply-source ' + (target?.source || '')}>
+                  {target?.warning || (target ? (target.stageLocked ? '客服锁定 · ' : '') + (target.hasMemory ? '已参考历史摘要' :
+                    current ? '参考近期对话' : '未使用聊天记录') : '正在核对会话与院内资料')}
+                  <span>{status.state === 'generating' ? '正在生成…' : mayPaste ? '点击粘贴' : '点击复制'}</span>
+                </div>
+                <div className="reply-options">
+                  {strategies.map((label, index) => {
+                    const line = status.state === 'ready' ? status.choices[index] : partial[index]
+                    return <div key={index} className="reply-choice-row">
+                      <button className="reply-choice" disabled={status.state !== 'ready'} onClick={event => {
+                        if (status.state === 'ready' && event.detail < 2) void api.copyChoice(status.requestId, index, mayPaste)
+                      }}>
+                        <span className="reply-strategy">{label}</span>
+                        {line ? <span className="reply-content">{line}</span> : <span className="reply-wait" />}
+                      </button>
+                      {canPaste && status.state === 'ready' && <button className="reply-copy" aria-label={'仅复制' + label}
+                        onClick={() => void api.copyChoice(status.requestId, index)}><Copy size={13}/>仅复制</button>}
+                    </div>
+                  })}
+                </div>
+              </>}
+            {!pasting && <footer>
+              {current?.pendingAt ? <span>等待微信中实际发送</span> :
+                <button className="reply-retry" onClick={() => current ? action('refresh') : picker || target ? api.generate('') : openPicker()}>
+                  <RotateCw size={13}/>重新生成
+                </button>}
+              {current && todo.some(p => p.key !== current.key) && <button onClick={() => action('next')}>下一位 <ChevronRight size={14}/></button>}
+            </footer>}
+          </section>
+        </>}
+      </>)}
     </div>
   )
 }

@@ -90,7 +90,7 @@ export function ClinicPanel({ section, state }: Props) {
     <div className="clinic">
       {message && <div className="clinic-message" role="status">{message}</div>}
       {section === 'knowledge' || section === 'phrases' ? <Knowledge phrases={section === 'phrases'} data={data} busy={busy} save={save}/> :
-        !state.useChatHistory ? <p>请到「设置 → AI 设置 → 回复助手」开启「使用选中私聊和历史摘要」，再查看当前工作账号的资料。</p> :
+        !state.useChatHistory ? <p>请到「设置 → 回复助手 → 基础设置」开启「使用选中私聊和历史摘要」，再查看当前工作账号的资料。</p> :
           section === 'recommend' ? <PhraseRecommendations data={data} people={people}/> :
           section === 'style' ? <Agent data={data} busy={busy} save={save} people={people}/> :
             <Customer scope={data.scope} people={people} memoryState={state.memoryState}/>}
@@ -333,7 +333,7 @@ function Agent({ data, busy, save, people }: EditorProps & { people: Person[] })
         {!!data.learnedAt && <>
           <p>{data.schedule.enabled
             ? '已开启定时学习，每 ' + data.schedule.expressionDays + ' 天更新表达，每 ' + data.schedule.strategyDays + ' 天更新策略，每 ' + data.schedule.rebuildDays + ' 天重新整理。'
-            : '定时学习已关闭。'}可在「设置 → AI 设置 → 回复助手」调整。</p>
+            : '定时学习已关闭。'}可在「设置 → 回复助手 → 基础设置」调整。</p>
           <LearningReview data={data} people={people} busy={busy || dirty} save={save}/>
         </>}
         {!!stages.length && <details>

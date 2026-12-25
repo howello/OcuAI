@@ -20,7 +20,10 @@ import { AssistantClinic, countStyle } from '../electron/services/assistantClini
 import { AssistantPhrases, matchPhrases } from '../electron/services/assistantPhrases'
 import { AssistantImport, importChunks, parseItems } from '../electron/services/assistantImport'
 import { AssistantInbox, type IncomingDraft } from '../electron/services/assistantInbox'
-import { lastIncoming } from '../electron/services/assistantContextService'
+import { accountKey, lastIncoming } from '../electron/services/assistantContextService'
+import { queueOptions, type QueueOptions } from '../shared/assistantQueue'
+import { queueStore, type QueueMark } from '../electron/services/assistantQueueStore'
+import { assistantLayout } from '../shared/assistantLayout'
 import { maskIdentifiers, maskModelContext } from '../shared/assistantPrivacy'
 import { consultation, checkChoices, collectQuotes } from '../electron/services/assistantConsultation'
 import { parseChoices } from '../electron/services/assistantReplyService'
@@ -1476,85 +1479,380 @@ function inboxFixture() {
   return { chats, rows, people, reads, add }
 }
 
-test('新消息基线不读旧正文，不处理群聊、系统号、本人回复和图片。同一人连发合并，手动操作优先', async () => {
+function deskFixture(t: TestContext, init: Partial<QueueOptions> = {}) {
   const f = inboxFixture()
-  let owner = ''
-  let disposed = 0
-  f.chats.addDbMonitorListener = () => () => { disposed++ }
+  f.people.forEach(row => { row.unreadCount = 0 })
+  for (const username of ['third', 'fourth', 'fifth']) {
+    f.people.push({ ...f.people[0], username, displayName: username })
+  }
+  const opts = queueOptions(init)
   const jobs: IncomingDraft[] = []
-  const inbox = new AssistantInbox(f.chats, () => owner, async job => { jobs.push(job) }, () => inbox.status('idle'))
-  try {
-    await inbox.sync()
-    owner = 'me'
-    await inbox.sync()
-    assert.deepEqual(f.reads, [])
-    f.add('room@chatroom', '合成群聊')
-    f.add('filehelper', '系统号')
-    f.add('friend', '已发', 1)
-    f.add('newer', '模拟图片', 0, 3)
-    await inbox.scan()
-    assert.deepEqual(f.reads.sort(), ['friend', 'newer'])
-    assert.equal(jobs.length, 0)
-    inbox.status('picker')
-    f.add('friend', '第一次咨询')
-    f.add('friend', '补充说明')
-    await inbox.scan()
-    await inbox.scan()
-    assert.equal(jobs.length, 0)
-    inbox.status('idle')
-    await Promise.resolve()
-    assert.equal(jobs.length, 1)
-    assert.equal(jobs[0].person.sessionId, 'friend')
-    f.add('newer', '第二位客户')
-    await inbox.scan()
-    assert.equal(jobs.length, 1)
-    inbox.status('idle')
-    await Promise.resolve()
-    assert.equal(jobs[1].person.sessionId, 'newer')
-    await inbox.scan()
-    assert.equal(jobs.length, 2)
-    owner = ''
-    await inbox.sync()
-    assert.equal(disposed, 1)
-    assert.equal(jobs[1].valid(), false)
-    f.add('friend', '暂停期间')
-    owner = 'me'
-    await inbox.sync()
-    assert.equal(jobs.length, 2)
-  } finally { inbox.stop() }
+  const copied: string[] = []
+  const pasted: string[] = []
+  const marks = new Map<string, QueueMark[]>()
+  let owner = 'me', automatic = true
+  let delivery: 'requested' | 'manual' | 'changed' = 'requested'
+  const make = (generate?: ConstructorParameters<typeof AssistantInbox>[1]['generate']) => {
+    const inbox = new AssistantInbox(f.chats, {
+      account: () => owner, automatic: () => automatic, options: () => ({ ...opts }),
+      store: {
+        load: id => marks.get(id) || [],
+        write: (id, values) => marks.set(id, values.map(({ key, token, since, pendingAt, pinned, manual }) =>
+          ({ key, token, since, pendingAt, pinned, manual })))
+      },
+      changed() {}, copy: text => copied.push(text),
+      paste: async (_, current, _choice, name) => {
+        assert.ok(current())
+        pasted.push(name)
+        return delivery
+      },
+      generate: generate || (async (job, _signal, status) => {
+        jobs.push(job)
+        const name = job.person.name
+        status({ state: 'ready', requestId: 1, target: { name, source: 'selected', hasMemory: false },
+          choices: [name + jobs.length, '二', '三'] })
+      })
+    })
+    t.after(() => inbox.stop())
+    return inbox
+  }
+  const key = (name: string) => listPeople(f.people, [], owner).find(p => p.sessionId === name)!.key
+  return { ...f, make, opts, jobs, copied, pasted, marks, key,
+    owner: (s: string) => { owner = s }, automatic: (b: boolean) => { automatic = b },
+    delivery: (s: typeof delivery) => { delivery = s } }
+}
+
+function selectedReady(inbox: AssistantInbox) {
+  const detail = inbox.view().detail
+  assert.ok(detail?.state === 'ready')
+  return detail
+}
+
+test('多客户按最早未回复排队，前两人预生成，跳过 A 处理 B 后展示 C，其他人不串单', async t => {
+  const f = deskFixture(t)
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('room@chatroom', '群聊')
+  f.add('filehelper', '系统')
+  f.add('friend', '第一个问题')
+  f.add('friend', '连续提问')
+  for (const id of ['newer', 'third', 'fourth', 'fifth']) f.add(id, '合成文字')
+  await inbox.scan()
+  await delay(0)
+  assert.deepEqual(f.jobs.map(j => j.person.sessionId), ['friend', 'newer'])
+  assert.equal(inbox.view().rows.length, 5)
+  assert.equal(inbox.view().selected, undefined)
+  assert.equal(f.copied.length, 0)
+  inbox.action('select', f.key('friend'))
+  const old = selectedReady(inbox)
+  inbox.action('next', f.key('friend'))
+  assert.equal(inbox.view().selected, f.key('newer'))
+  await inbox.copyChoice(old.requestId, 0, true)
+  assert.equal(f.copied.length, 0)
+  const b = selectedReady(inbox)
+  await Promise.all([inbox.copyChoice(b.requestId, 0, true), inbox.copyChoice(b.requestId, 0, true)])
+  assert.deepEqual(f.pasted, ['newer'])
+  assert.equal(inbox.view().selected, f.key('third'))
+  assert.deepEqual(inbox.view().rows.map(r => r.name), ['friend', 'third', 'fourth', 'fifth', 'newer'])
+  assert.equal(inbox.view().rows.at(-1)?.state, '待发送')
+  assert.equal(f.jobs.length, 3)
+  for (const id of ['third','fourth','fifth']) inbox.action('next', f.key(id))
+  assert.equal(inbox.view().selected, f.key('friend'))
+  f.add('newer', '补了一句')
+  await inbox.scan()
+  assert.equal(inbox.view().rows[1].state, '有补充')
+  assert.equal(inbox.view().selected, f.key('friend'))
+  f.add('newer', '本人语音', 1, 34)
+  f.add('friend', '本人图片', 1, 3)
+  f.add('third', '系统通知', 1, 10000)
+  await inbox.scan()
+  assert.deepEqual(inbox.view().rows.map(r => r.name), ['third', 'fourth', 'fifth'])
+  assert.equal(inbox.view().selected, f.key('third'))
 })
 
-test('同一私聊新消息取代旧候选，已回复时取消，工作号切换清空等待队列', async () => {
-  const f = inboxFixture()
-  const jobs: IncomingDraft[] = []
-  let canceled = 0
-  let account = 'me'
-  const inbox = new AssistantInbox(f.chats, () => account, async job => { jobs.push(job) }, () => {
-    canceled++
-    inbox.status('idle')
+test('同一客户补充消息允许粘贴旧候选，复制和定位失败都不切换，实际回复后拒绝使用', async t => {
+  const f = deskFixture(t)
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('friend', '第一次')
+  await inbox.scan()
+  inbox.action('select', f.key('friend'))
+  const a = selectedReady(inbox)
+  f.add('friend', '第二次')
+  await inbox.scan()
+  assert.equal(selectedReady(inbox).requestId, a.requestId)
+  assert.equal(inbox.view().rows[0].state, '有补充')
+  await inbox.copyChoice(a.requestId, 0, false)
+  assert.equal(f.pasted.length, 0)
+  f.delivery('manual')
+  await inbox.copyChoice(a.requestId, 0, true)
+  assert.equal(f.pasted.length, 1)
+  assert.equal(inbox.view().selected, f.key('friend'))
+  assert.equal(inbox.view().rows[0].pendingAt, undefined)
+  f.add('friend', '本人已回复', 1)
+  await inbox.copyChoice(a.requestId, 0, true)
+  assert.equal(f.copied.length, 2)
+  assert.equal(inbox.view().rows.length, 0)
+})
+
+test('旧异步结果不能覆盖新客户，手动点队尾优先，置顶与关闭、切号隔离', async t => {
+  const f = deskFixture(t, { prefetch: 1 })
+  const finish: (() => void)[] = []
+  const inbox = f.make((job, _signal, status) => new Promise<void>(resolve => {
+    f.jobs.push(job)
+    finish.push(() => {
+      status({ state: 'ready', target: { name: job.person.name, source: 'selected', hasMemory: false },
+        requestId: 0, choices: [job.person.name, '二', '三'] })
+      resolve()
+    })
+  }))
+  await inbox.sync()
+  for (const id of ['friend','newer','third']) f.add(id,'问题')
+  await inbox.scan()
+  assert.equal(f.jobs.length, 1)
+  inbox.action('select', f.key('third'))
+  finish[1]()
+  await delay(0)
+  assert.equal(selectedReady(inbox).choices[0], 'third')
+  inbox.action('pin', f.key('third'))
+  assert.equal(inbox.view().rows[0].name, 'third')
+  finish[0]()
+  await delay(0)
+  assert.equal(selectedReady(inbox).choices[0], 'third')
+  inbox.action('close')
+  assert.equal(inbox.view().selected, undefined)
+  assert.equal(inbox.view().rows[0].state, '已生成')
+  f.owner('')
+  await inbox.sync()
+  assert.equal(inbox.view().rows.length, 0)
+  assert.ok(f.jobs.every(job => !job.valid()))
+})
+
+test('首次手动开启不提交旧未读，配置关闭恢复时重启也不补入旧私聊', async t => {
+  const f = deskFixture(t)
+  const old = f.people[0]
+  old.unreadCount = 3
+  f.rows.set(old.username, [msg(1, '旧私聊', old.lastTimestamp)])
+  const inbox = f.make()
+  await inbox.sync(false)
+  await inbox.scan()
+  assert.equal(f.reads.length, 0)
+  f.add('newer', '新来信')
+  await inbox.scan()
+  assert.deepEqual(f.jobs.map(j => j.person.sessionId), ['newer'])
+  inbox.stop()
+  f.opts.restore = false
+  f.people[1].lastTimestamp = old.lastTimestamp
+  await f.make().sync()
+  assert.equal(f.jobs.length, 1)
+})
+
+test('恢复已读排队标记、待发送和未读私聊，丢弃关闭时已自行回复的客户', async t => {
+  const f = deskFixture(t)
+  f.add('friend', '恢复对象')
+  f.add('newer', '不恢复')
+  f.add('third', '未读')
+  const inbox = f.make()
+  await inbox.sync()
+  inbox.action('select', f.key('friend'))
+  await inbox.copyChoice(selectedReady(inbox).requestId, 0, true)
+  inbox.stop()
+  f.people[0].unreadCount = 0
+  f.add('newer', '离线期间已回复', 1)
+  f.add('fourth', '离线收到')
+  const saved = f.marks.get('me')!.find(m => m.key === f.key('friend'))!
+  saved.pendingAt = Date.now() - 125000
+  const restored = f.make()
+  await restored.sync()
+  await delay(20)
+  assert.deepEqual(restored.view().rows.map(r => r.name), ['third', 'fourth', 'friend'])
+  assert.equal(restored.view().rows.at(-1)?.overdue, true)
+  f.automatic(false)
+  await restored.sync()
+  f.add('fifth','暂停期间')
+  await restored.scan()
+  assert.equal(restored.view().rows.length, 0)
+})
+
+test('自动更新直接替换，后台更新明确切换，草稿仅复制不触发定位', async t => {
+  const f = deskFixture(t, { update: 'background', draft: 'copy' })
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('friend','开始')
+  await inbox.scan()
+  const key = f.key('friend')
+  inbox.action('select', key)
+  const old = selectedReady(inbox)
+  f.add('friend', '追加')
+  await inbox.scan()
+  await delay(0)
+  assert.ok(inbox.view().replacement)
+  assert.equal(selectedReady(inbox).requestId, old.requestId)
+  inbox.action('adopt', key)
+  assert.notEqual(selectedReady(inbox).requestId, old.requestId)
+  await inbox.copyChoice(selectedReady(inbox).requestId, 0, true)
+  assert.equal(f.pasted.length, 0)
+  f.opts.update = 'auto'
+  inbox.configure()
+  f.add('friend', '又一条')
+  await inbox.scan()
+  assert.equal(f.jobs.length, 3)
+  assert.equal(selectedReady(inbox).choices[0], 'friend3')
+})
+
+test('自动拟稿关闭时，只有手动选人才能触发模型，切换设置和对方追问不产生隐式调用', async t => {
+  const f = deskFixture(t, { update: 'auto' })
+  f.automatic(false)
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('friend', '手动任务')
+  f.add('newer', '其他人')
+  await inbox.scan()
+  assert.equal(f.jobs.length, 0)
+  const person = listPeople(f.people, [], 'me').find(p => p.sessionId === 'friend')!
+  await inbox.manual(person)
+  assert.equal(f.jobs.length, 1)
+  assert.equal(f.jobs[0].manual, true)
+  f.add('friend', '追加提问')
+  await inbox.scan()
+  assert.equal(f.jobs.length, 1)
+  assert.equal(inbox.view().rows.length, 1)
+  assert.equal(inbox.view().rows[0].state, '有补充')
+  inbox.invalidate(person.key)
+  assert.equal(f.jobs.length, 1)
+})
+
+test('同一轮扫描读到客服已发及客户新问题，旧候选失效，重新从本轮排队', async t => {
+  const f = deskFixture(t)
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('friend', '此前的问题')
+  await inbox.scan()
+  const key = f.key('friend')
+  inbox.action('select', key)
+  const old = selectedReady(inbox)
+  f.add('friend', '已自行回答', 1)
+  f.add('friend', '另一个问题')
+  await inbox.copyChoice(old.requestId, 0, true)
+  assert.equal(f.copied.length, 0)
+  assert.equal(f.pasted.length, 0)
+  assert.equal(inbox.view().rows[0].since, f.rows.get('friend')!.at(-1)!.createTime)
+  inbox.action('select', key)
+  assert.notEqual(selectedReady(inbox).requestId, old.requestId)
+  f.add('friend', '图片', 0, 3)
+  await inbox.scan()
+  assert.equal(inbox.view().rows[0].state, '有补充')
+  assert.equal(f.jobs.length, 2)
+})
+
+test('重名不得自动填入，锁定后重新使用旧编号不写剪贴板', async t => {
+  const f = deskFixture(t)
+  const inbox = f.make()
+  await inbox.sync()
+  f.add('friend', '待回复')
+  f.people[1].displayName = f.people[0].displayName
+  await inbox.scan()
+  inbox.action('select', f.key('friend'))
+  const ready = selectedReady(inbox)
+  await inbox.copyChoice(ready.requestId, 1, true)
+  assert.equal(f.pasted.length, 0)
+  assert.equal(f.copied.length, 1)
+  assert.equal(inbox.view().selected, f.key('friend'))
+  f.owner('')
+  await inbox.copyChoice(ready.requestId, 2, true)
+  assert.equal(f.copied.length, 1)
+  assert.equal(inbox.view().rows.length, 0)
+})
+
+test('两个独立的模拟模型请求交错完成，选中的客户和候选一致，手动补位不重复请求', async t => {
+  const http = await setup(t, (res, n) => {
+    setTimeout(() => res.end(chunk('合成解答' + n + '\n询问时间\n安排沟通') + done), n === 1 ? 150 : 5)
   })
+  http.settings.assistantUseChatHistory = true
+  const f = deskFixture(t)
+  const replies = new AssistantReplyService(http.config, f.chats, { delta() {}, status() {}, copy() {} })
+  const inbox = f.make((job, signal, status, delta) => replies.draft(job, signal, status, delta))
+  await inbox.sync()
+  f.add('friend', '甲的问题')
+  f.add('newer', '乙的需求')
+  f.add('third', '丙的要求')
+  await inbox.scan()
+  inbox.action('select', f.key('newer'))
+  for (let n = 0; n < 100 && inbox.view().rows.filter(p => p.state === '已生成').length < 2; n++) await delay(20)
+  assert.equal(http.bodies.length, 2)
+  const ix = http.bodies.findIndex(body => body.messages[1].content.includes('乙的需求'))
+  assert.ok(ix >= 0)
+  assert.ok(!http.bodies[ix].messages[1].content.includes('甲的问题'))
+  const ready = selectedReady(inbox)
+  assert.equal(ready.target.name, 'newer')
+  assert.equal(ready.choices[0], '合成解答' + (ix + 1))
+  assert.equal(f.copied.length, 0)
+  inbox.action('close')
+  inbox.action('select', f.key('friend'))
+  assert.equal(selectedReady(inbox).target.name, 'friend')
+  assert.equal(http.bodies.length, 2)
+})
+
+test('恢复文件只保存散列和状态，不持久化姓名、文字、模型候选或工作号', () => {
+  const dir = mkdtempSync(join(process.cwd(), 'node_modules', '.cache', 'queue-synthetic-'))
+  const store = queueStore(dir)
+  const owner = 'synthetic-owner'
+  const file = join(dir, accountKey(owner) + '.json')
+  const row = { key: accountKey('synthetic-customer'), token: accountKey('synthetic-turn'), since: 1762567891,
+    pinned: true, manual: false, preview: 'synthetic-text', person: { name: 'synthetic-name' }, choices: ['synthetic-reply'] }
   try {
-    await inbox.sync()
-    f.add('friend', '第一条')
-    await inbox.scan()
-    f.add('friend', '第二条')
-    await inbox.scan()
-    assert.equal(canceled, 1)
-    assert.equal(jobs.length, 2)
-    assert.notEqual(jobs[0].token, jobs[1].token)
-    f.add('friend', '已自行回复', 1)
-    await inbox.scan()
-    assert.equal(canceled, 2)
-    assert.equal(jobs.length, 2)
-    inbox.status('loading')
-    f.add('newer', '模拟消息')
-    await inbox.scan()
-    account = 'other'
-    await inbox.sync()
-    inbox.status('idle')
-    await Promise.resolve()
-    assert.equal(jobs.length, 2)
-  } finally { inbox.stop() }
+    store.write(owner, [row])
+    assert.equal(store.load(owner)[0].key, row.key)
+    assert.equal(store.load('another').length, 0)
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /synthetic|preview|choices|person/)
+    store.write(owner, [])
+    assert.deepEqual(store.load(owner), [])
+  } finally {
+    store.write(owner, [])
+    rmdirSync(dir)
+  }
+})
+
+test('定位、搜索、换行和粘贴的管道逐步授权，取消或乱序时不会写入答案', async () => {
+  for (const mode of ['normal','duplicate','wrongOrder','cancel','locateDisabled']) {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: new PassThrough(), exitCode: 0 })
+    const commands: string[] = []
+    child.stdin.on('data', part => commands.push(String(part).trim().split(' ')[0]))
+    let prefixes = 0
+    const signal = new AbortController()
+    const request = requestChatPaste('dummy', signal.signal, () => true, () => true,
+      () => child as unknown as ChildProcessWithoutNullStreams, { name: '合成对象', locate: mode !== 'locateDisabled',
+        append: true, prefix: () => { prefixes++ } })
+    if (mode !== 'wrongOrder') child.stdout.write('SEARCH\n')
+    if (mode === 'cancel') signal.abort()
+    child.stdout.write('RESULT\n')
+    child.stdout.write('PREFIX\n')
+    if (mode === 'duplicate') child.stdout.write('PREFIX\n')
+    child.stdout.write('READY\n')
+    child.emit('close', 0)
+    const result = await request
+    if (mode === 'normal') {
+      assert.equal(result, 'requested')
+      assert.deepEqual(commands, ['TARGET', 'LOOKUP', 'OPEN', 'UPDATED', 'PASTE'])
+      assert.equal(prefixes, 1)
+    } else {
+      assert.equal(result, 'manual')
+      assert.ok(!commands.includes('PASTE'))
+    }
+  }
+})
+
+test('左右展开固定列表位置，负坐标与空间不足时不越界', () => {
+  const area = { x: -1600, y: -300, width: 1600, height: 900 }
+  for (const x of [-1590, -840, -80]) {
+    const anchor = { x, y: 520 }
+    const closed = assistantLayout(anchor, area, true, false)
+    const { bounds, side } = assistantLayout(anchor, area, true, true)
+    assert.equal(side === 'left' ? bounds.x + bounds.width - closed.bounds.width : bounds.x, closed.bounds.x)
+    assert.equal(bounds.y, closed.bounds.y)
+    assert.ok(bounds.x >= area.x && bounds.x + bounds.width <= 0 && bounds.y + bounds.height <= 600)
+  }
+  assert.equal(assistantLayout({ x: 100, y: 100 }, { x: 0, y: 0, width: 480, height: 640 }, true, true).side, 'below')
 })
 
 test('自动拟稿只提交来信对应的会话，生成后不自动复制，复制前核对消息并拒绝过期候选', async t => {

@@ -3,12 +3,15 @@ import type { AssistantState } from '../../shared/assistant'
 import type { LearningStatus } from '../../shared/clinic'
 import { useAssistantState } from './useAssistantState'
 
+import { QueueSettings, type ReplyTab } from './QueueSettings'
+
 type Props = { onOpenModel: () => void }
 
-export function AssistantSettings({ onOpenModel }: Props) {
+export function AssistantSettings({ onOpenModel, tab }: Props & { tab: ReplyTab }) {
   const state = useAssistantState()
   if (!state) return <p role="status">{state === null ? '读取回复助手设置失败，请重新打开设置。' : '正在载入…'}</p>
   if (!state.unlocked) return <p>请先在主窗口解锁。</p>
+  if (tab !== 'replyAssistant') return <QueueSettings key={tab + state.accountScope} tab={tab} state={state} />
   return <AssistantOptions key={state.accountScope} state={state} onOpenModel={onOpenModel} />
 }
 
@@ -92,6 +95,19 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
         ) : <span className="form-hint">数据库配置尚未完成。现在只能生成通用回复，助手不会读取聊天记录。</span>}
       </div>
 
+      <div className="form-group">
+        <div className="assistant-setting-line">
+          <label htmlFor="show-assistant">显示置顶小窗</label>
+          <label className="switch">
+            <input type="checkbox" role="switch" className="switch-input" id="show-assistant" checked={state.floating}
+              disabled={busy} onChange={() => apply(async () => {
+                await (state.floating ? api.hideFloating() : api.showFloating())
+                return state.floating ? '小窗已隐藏。' : '小窗已显示。'
+              })}/>
+            <span className="switch-slider"/>
+          </label>
+        </div>
+      </div>
       {state.learning && <div className="form-group">
         <div className="assistant-setting-line">
           <label htmlFor="assistant-auto-draft">新消息自动拟稿</label>
@@ -105,9 +121,9 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
             <span className="switch-slider"/>
           </label>
         </div>
-        <span className="form-hint">开启后，本工作号收到新的私聊文字时，助手会将近期对话、已有档案和匹配资料提交给所配模型并在小窗显示三条候选。不会触发后台历史摘要，可能产生额外费用。收到消息时不会操作微信。Windows 上点击候选会尝试粘贴到当前聊天，请先核对联系人，始终由你发送。</span>
+        <span className="form-hint">开启后，队首私聊的近期文字、已有档案和匹配资料会提交给所配模型，可能产生费用。默认重启会恢复队列并补入未回复的未读私聊。来信时不会操作微信。点击候选才会按「微信操作」设置填入，始终由你发送。</span>
         <span className="form-hint">{!state.useChatHistory || !state.configured ? '请先开启聊天历史并配置模型。' :
-          !state.floating ? '小窗已隐藏，显示小窗后才会接收新消息。' : '仅在应用解锁且小窗显示时运行。跳过开启前的旧消息、群聊和非文字消息。'}</span>
+          !state.floating ? '小窗已隐藏，显示小窗后才会接收新消息。' : '仅在应用解锁且小窗显示时运行。跳过群聊、系统号和非文字消息。'}</span>
       </div>}
       {state.learning && <LearningOptions key={state.learning.revision} learning={state.learning}
         history={state.useChatHistory} busy={busy}

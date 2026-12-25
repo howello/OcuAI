@@ -79,6 +79,49 @@ html:has(.reply-float), body:has(.reply-float) {
   }
   .reply-source { font-size: 12px; padding: 4px 2px 10px; color: #647870; }
 
+  display: flex;
+  &.split.left { flex-direction: row-reverse; }
+  .reply-rail { flex: 0 0 100%; min-width: 0; padding-inline: 10px; }
+  &.split .reply-rail { flex-basis: 298px; }
+  .reply-bridge { flex: 0 0 9px; }
+  .reply-card {
+    flex: 1; min-width: 0;
+    header { gap: 6px; padding: 0 2px 6px; }
+    header strong { color: #193c31; font-size: 16px; }
+    header em { color: #0b765d; background: #dbf3e9; border-radius: 6px; font-style: normal; font-size: 12px; padding: 2px 6px; white-space: nowrap; }
+    .reply-source { display: flex; justify-content: space-between; gap: 6px; }
+    .reply-source span { flex-shrink: 0; }
+    .reply-last { font-size: 13px; line-height: 1.5; margin: 4px 0 10px; padding: 3px 4px 3px 10px; border-left: 3px solid #86c8b2; color: #253e34; max-height: 48px; overflow: auto; overflow-wrap: anywhere; }
+    .reply-news { font-size: 12px; padding: 6px 8px; background: #fff2db; color: #855014; border-radius: 8px; margin-bottom: 7px; display: flex; justify-content: space-between; gap: 5px;
+      button { font-weight: 600; white-space: nowrap; }
+    }
+    .reply-choice-row .reply-content { width: 100%; }
+  }
+  .reply-badge { position: absolute; background: #087258; border: 2px solid #fff; right: 2px; top: 1px; padding: 0 5px; min-width: 21px; font-size: 12px; line-height: 18px; border-radius: 20px; }
+  .reply-badge.overdue { background: #bb581c; }
+  .reply-tabs {
+    display: flex; border-bottom: 1px solid #dfede8; margin-bottom: 5px;
+    button { white-space: nowrap; color: #526f68; flex: 1; font-size: 13px; padding: 10px 0; border-bottom: 2px solid transparent; }
+    button[aria-pressed=true] { color: #047257; font-weight: 600; border-color: #179572; }
+  }
+  .reply-rail footer .attention { color: #a6500d; }
+  .reply-people .reply-person.task {
+    padding: 11px 8px; margin-bottom: 2px;
+    &.chosen { background: #e0f5eb; box-shadow: inset 3px 0 #109474; }
+    .task-info { min-width: 0; flex: 1; display: grid; gap: 4px; text-align: left; }
+    .task-info > span:first-child { display: flex; align-items: center; gap: 4px; }
+    .task-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: #526d67; }
+    strong { font-weight: 600; }
+    em { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; padding: 0; background: none; }
+    em.alert { color: #975309; }
+    em svg { color: currentColor; }
+  }
+  &.split.below {
+    flex-direction: column;
+    .reply-rail { flex-basis: 32%; }
+    .reply-card { min-height: 0; overflow: auto; }
+    .reply-card .reply-options { min-height: 272px; }
+  }
   .reply-options {
     flex: 1;
     min-height: 0;

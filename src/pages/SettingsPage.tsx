@@ -15,10 +15,11 @@ import {
   RotateCcw, Trash2, Plug, Check, Sun, Moon, Monitor,
   Palette, Database, HardDrive, Info, RefreshCw, ChevronDown, Download, Mic,
   ShieldCheck, Fingerprint, Lock, KeyRound, Bell, Globe, BarChart2, X, UserRound,
-  Sparkles, Loader2, CheckCircle2, XCircle
+  Sparkles, Loader2, CheckCircle2, XCircle, MessagesSquare
 } from 'lucide-react'
 import { Avatar } from '../components/Avatar'
 import { AssistantSettings } from '../components/AssistantSettings'
+import { replyTabs, type ReplyTab } from '../components/QueueSettings'
 import { displayNameOrFallback } from '../utils/displayName'
 import './SettingsPage.scss'
 
@@ -35,9 +36,10 @@ type SettingsTab =
   | 'about'
   | 'analytics'
   | AiSettingsTab
+  | ReplyTab
   | 'autoDownload'
 
-const tabs: { id: Exclude<SettingsTab, AiSettingsTab>; label: string; icon: React.ElementType }[] = [
+const tabs: { id: Exclude<SettingsTab, AiSettingsTab | ReplyTab>; label: string; icon: React.ElementType }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'notification', label: '通知', icon: Bell },
   { id: 'antiRevoke', label: '防撤回', icon: RotateCcw },
@@ -64,7 +66,6 @@ const filteredTabs = tabs.filter(tab => {
 
 const aiTabs = [
   { id: 'aiCommon', label: '基础配置' },
-  { id: 'replyAssistant', label: '回复助手' },
   { id: 'insight', label: 'AI 见解' },
   { id: 'aiFootprint', label: 'AI 足迹' },
   { id: 'aiGroupSummary', label: '群聊总结' },
@@ -72,6 +73,7 @@ const aiTabs = [
 ] as const
 type AiSettingsTab = typeof aiTabs[number]['id']
 const isAiTab = (id: SettingsTab) => aiTabs.some(tab => tab.id === id)
+const isReplyTab = (id: SettingsTab): id is ReplyTab => replyTabs.some(tab => tab.id === id)
 
 const isMac = navigator.userAgent.toLowerCase().includes('mac')
 const isLinux = navigator.userAgent.toLowerCase().includes('linux')
@@ -162,6 +164,7 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
     ? 'replyAssistant' : (location.state as { initialTab?: SettingsTab } | null)?.initialTab
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'appearance')
   const [aiGroupExpanded, setAiGroupExpanded] = useState(() => isAiTab(activeTab))
+  const [replyGroupExpanded, setReplyGroupExpanded] = useState(() => isReplyTab(activeTab))
   const [decryptKey, setDecryptKey] = useState('')
   const [imageXorKey, setImageXorKey] = useState('')
   const [imageAesKey, setImageAesKey] = useState('')
@@ -399,6 +402,7 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
 
   useEffect(() => {
     if (isAiTab(activeTab)) setAiGroupExpanded(true)
+    if (isReplyTab(activeTab)) setReplyGroupExpanded(true)
   }, [activeTab])
 
   useEffect(() => {
@@ -3001,7 +3005,7 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
     <div className="tab-content">
       <div className="form-group">
         <label>回复助手</label>
-        <span className="form-hint">使用下方的通用模型生成回复。聊天历史和最近联系人数量可在「AI 设置 → 回复助手」中调整。</span>
+        <span className="form-hint">使用下方的通用模型生成回复。聊天历史和最近联系人数量可在「回复助手 → 基础设置」中调整。</span>
         <button type="button" className="btn btn-secondary" onClick={() => window.electronAPI.assistant.open()}>
           打开回复助手
         </button>
@@ -5565,7 +5569,7 @@ JSON 输出格式：
               ]
 
               if (tab.id === 'analytics') {
-                row.push(
+                row.unshift(
                   <div key="ai-settings-group" className={`tab-group ${aiGroupExpanded ? 'expanded' : ''}`}>
                     <button
                       className={`tab-btn tab-group-trigger ${isAiTab(activeTab) ? 'active' : ''}`}
@@ -5591,6 +5595,32 @@ JSON 输出格式：
                         ))}
                       </div>
                     </div>
+                  </div>,
+                  <div key="reply-settings-group" className={`tab-group ${replyGroupExpanded ? 'expanded' : ''}`}>
+                    <button
+                      className={`tab-btn tab-group-trigger ${isReplyTab(activeTab) ? 'active' : ''}`}
+                      onClick={() => setReplyGroupExpanded((prev) => !prev)}
+                      aria-expanded={replyGroupExpanded}
+                    >
+                      <MessagesSquare size={16} />
+                      <span>回复助手</span>
+                      <ChevronDown size={14} className={`tab-group-arrow ${replyGroupExpanded ? 'expanded' : ''}`} />
+                    </button>
+                    <div className={`tab-sublist-wrap ${replyGroupExpanded ? 'expanded' : 'collapsed'}`}>
+                      <div className="tab-sublist">
+                        {replyTabs.map((tab) => (
+                          <button
+                            key={tab.id}
+                            className={`tab-btn tab-sub-btn ${activeTab === tab.id ? 'active' : ''}`}
+                            onClick={() => setActiveTab(tab.id)}
+                            tabIndex={replyGroupExpanded ? 0 : -1}
+                          >
+                            <span className="tab-sub-dot" />
+                            <span>{tab.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )
               }
@@ -5608,7 +5638,7 @@ JSON 输出格式：
             {activeTab === 'cache' && renderCacheTab()}
             {activeTab === 'api' && renderApiTab()}
             {activeTab === 'aiCommon' && renderAiCommonTab()}
-            {activeTab === 'replyAssistant' && <AssistantSettings onOpenModel={() => setActiveTab('aiCommon')} />}
+            {isReplyTab(activeTab) && <AssistantSettings tab={activeTab} onOpenModel={() => setActiveTab('aiCommon')} />}
             {activeTab === 'insight' && renderInsightTab()}
             {activeTab === 'aiFootprint' && renderAiFootprintTab()}
             {activeTab === 'aiGroupSummary' && renderAiGroupSummaryTab()}

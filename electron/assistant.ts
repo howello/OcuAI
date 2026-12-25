@@ -2,7 +2,9 @@ import { app, clipboard, ipcMain, Menu, safeStorage, type BrowserWindow, type Ip
 import { join } from 'node:path'
 import { pasteCurrentChat, readChatWindow } from './services/assistantChatProbe'
 import { AssistantMemory, customerProfile, localMemoryStore, type MemoryStore } from './services/assistantMemory'
-import type { AssistantPoint, AssistantState, AssistantTab } from '../shared/assistant'
+import type { AssistantPoint, AssistantState, AssistantStatus, AssistantTab } from '../shared/assistant'
+import { queueOptions, type QueueAction, type QueueOptions } from '../shared/assistantQueue'
+import { queueStore } from './services/assistantQueueStore'
 import type { ConfigService } from './services/config'
 import { accountKey, fetchPeople, publicPerson, type AssistantChats, type ChatProbe } from './services/assistantContextService'
 import { AssistantClinic } from './services/assistantClinic'
@@ -30,11 +32,14 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   const refresh = () => {
     replies.syncContacts(!!floating.win?.isVisible())
     void inbox.sync()
+    notifyMain()
+  }
+  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.syncContacts(false); replies.cancel() })
+  let floatingState: AssistantStatus['state'] = 'idle'
+  const notifyMain = () => {
     const win = mainWindow()
     if (win && !win.isDestroyed()) win.webContents.send('assistant:stateChange')
   }
-  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.syncContacts(false); replies.cancel() })
-  let collapse: ReturnType<typeof setTimeout> | undefined
 
   const clinic = clinicStore ?? new AssistantClinic(join(app.getPath('userData'), 'assistant-clinic'))
   const importer = new AssistantImport()
@@ -43,32 +48,53 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   const phrases = new AssistantPhrases(clinic, chats, memory, writeText)
   const replies = new AssistantReplyService(config, chats, {
     copy: writeText,
-    // 隔离测试使用内存剪贴板，绝不唤起系统微信。
-    paste: copy ? undefined : pasteCurrentChat,
     delta: text => floating.win?.webContents.send('assistant:stream', text),
     status: status => {
-      inbox.status(status.state)
-      clearTimeout(collapse)
-      floating.resizeFor(status.state, 'target' in status && !!status.target?.price)
+      floatingState = status.state
+      if (status.state === 'idle') inbox.action('close')
+      publish(true)
       floating.win?.webContents.send('assistant:status', status)
-      if (status.state === 'done' || status.state === 'error') {
-        refresh()
-        if (status.state === 'done' || !status.target?.price) {
-          const delay = status.state === 'error' ? 8000 : status.delivery === 'manual' || status.delivery === 'changed' ? 4500 : 2000
-          collapse = setTimeout(() => replies.cancel(), delay)
-        }
-      }
     }
   }, probe ?? readChatWindow, memory, clinic)
   const account = () => config.getMyWxidCleaned() || ''
-  const inbox: AssistantInbox = new AssistantInbox(chats, () => {
-    if (!replies.unlocked || !replies.useChatHistory || !floating.win || floating.win.isDestroyed() || !floating.win.isVisible()) return ''
-    const owner = account()
-    if (!clinic.autoDraftEnabled(owner)) return ''
-    const model = readAssistantModel(config)
-    return model.apiBaseUrl && model.apiKey ? owner : ''
-  }, incoming => replies.generate(incoming.person.key, incoming), () => replies.cancel(),
-  count => floating.win?.webContents.send('assistant:waiting', count))
+  function publish(streaming = false) {
+    if (floating.win && !floating.win.isDestroyed()) {
+      const view = inbox.view()
+      const generic = !['idle', 'picker', 'loading'].includes(floatingState)
+      floating.resizeFor(floatingState, floatingState !== 'idle' && (!!view.selected || generic))
+      floating.win.webContents.send('assistant:queue', { ...view, side: floating.side })
+    }
+    if (!streaming) notifyMain()
+  }
+  const options = () => queueOptions(config.get('assistantQueueOptions'))
+  const store = queueStore(join(app.getPath('userData'), 'assistant-queue'))
+  const inbox: AssistantInbox = new AssistantInbox(chats, {
+    account: () => replies.unlocked && replies.useChatHistory && floating.win && !floating.win.isDestroyed()
+      && floating.win.isVisible() ? account() : '',
+    automatic: () => {
+      if (!clinic.autoDraftEnabled(account())) return false
+      const model = readAssistantModel(config)
+      return !!(model.apiBaseUrl && model.apiKey)
+    },
+    generate: (job, signal, status, delta) => replies.draft(job, signal, status, delta),
+    options, store, changed: publish, copy: writeText,
+    knownPeople: owner => replies.knownPeople(owner),
+    // 隔离测试使用内存剪贴板。实际操作期间让出浮窗遮挡的微信区域，恢复时不抢焦点。
+    paste: copy ? undefined : async (...args) => {
+      const win = floating.win
+      if (!win || win.isDestroyed() || process.platform !== 'win32') return 'manual'
+      try {
+        win.setIgnoreMouseEvents(true)
+        win.setOpacity(0)
+        return await pasteCurrentChat(...args)
+      } finally {
+        if (!win.isDestroyed()) {
+          win.setOpacity(1)
+          win.setIgnoreMouseEvents(false)
+        }
+      }
+    }
+  })
 
   function showFloating() {
     config.set('assistantFloatingEnabled', true)
@@ -105,6 +131,8 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
       learning: unlocked && replies.chatAvailable && account() ? clinic.learningStatus(account()) : undefined,
       clinicAccess: unlocked && replies.chatAvailable && account() ? clinic.access(account()) : undefined,
       recentCount: replies.recentCount,
+      queueOptions: options(),
+      queue: unlocked ? inbox.view().rows : [],
       accountScope: unlocked ? accountKey(config.getMyWxidCleaned() || '') : '',
       memoryState: memory.state,
       thinkingFallback: !!model && usesThinkingFallback(model)
@@ -139,9 +167,32 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   })
   ipcMain.handle('assistant:generate', (event, key: string) => {
     if (isFloating(event) && floating.win?.isVisible() && typeof key === 'string') {
-      inbox.manual(key)
-      void replies.generate(key)
+      const person = replies.person(key)
+      if (person) void inbox.manual(person)
+      else if (!key && !replies.useChatHistory) void replies.generate('')
     }
+  })
+  ipcMain.handle('assistant:getQueue', event => {
+    if (isFloating(event)) return { ...inbox.view(), side: floating.side }
+  })
+  ipcMain.handle('assistant:queueAction', (event, action: QueueAction, key?: string) => {
+    if (isFloating(event) && floating.win?.isVisible() && floatingState !== 'idle') inbox.action(action, key)
+  })
+  ipcMain.handle('assistant:attend', async (event, scope: string, key: string) => {
+    if (!allowed(event, scope) || !inbox.view().rows.some(row => row.key === key)) return
+    if (floatingState !== 'picker') await replies.openContacts()
+    if (allowed(event, scope) && floating.win?.isVisible()) inbox.action('select', key)
+  })
+  ipcMain.handle('assistant:setQueueOptions', (event, scope: string, value: QueueOptions) => {
+    if (!allowed(event, scope) || !value || typeof value !== 'object') return false
+    const checked = queueOptions(value)
+    if (Object.entries(checked).some(([key, v]) => value[key as keyof QueueOptions] !== v)) return false
+    config.set('assistantQueueOptions', checked)
+    if (!checked.restore && account()) {
+      try { store.write(account(), []) } catch { return false }
+    }
+    inbox.configure()
+    return true
   })
   let learningTimer: ReturnType<typeof setInterval> | undefined
   function checkLearning() {
@@ -179,12 +230,16 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     if (!valid()) return null
     importer.cancel()
     phrases.cancel()
+    inbox.stop()
     replies.reset()
     try {
       const updated = await clinic.change(account(), revision, change, chats, valid)
-      refresh()
+      if (updated && change.action === 'autoDraft') {
+        if (!change.enabled) store.write(account(), [])
+        else void inbox.sync(false) // 首次授权从现在开始。重启恢复时才补入旧未读。
+      }
       return updated
-    } catch { return null }
+    } catch { return null } finally { refresh() }
   })
   ipcMain.handle('assistant:getPeople', async (event, scope: string) => {
     if (!allowed(event, scope) || !replies.useChatHistory) return []
@@ -225,7 +280,7 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
       }
       if (action.type === 'edit') {
         const saved = await memory.edit(account(), person.sessionId, action.profile, valid)
-        if (saved && valid()) replies.invalidateProfile(key)
+        if (saved && valid()) { replies.invalidateProfile(key); inbox.invalidate(key) }
         return valid() ? saved : null
       }
       const record = await memory.read(account(), person.sessionId)
@@ -247,7 +302,9 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     return getState()
   })
   ipcMain.handle('assistant:copyChoice', (event, requestId: number, index: number, paste) => {
-    if (isFloating(event) && floating.win?.isVisible()) return replies.copyChoice(requestId, index, paste === true)
+    if (!isFloating(event) || !floating.win?.isVisible() || floatingState === 'idle') return
+    if (replies.useChatHistory) return inbox.copyChoice(requestId, index, paste === true)
+    return replies.copyChoice(requestId, index, false)
   })
   ipcMain.handle('assistant:openSettings', event => {
     if (!isFloating(event)) return
@@ -266,8 +323,11 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     const account = config.getMyWxidCleaned()
     if (!account) return false
     phrases.cancel()
+    inbox.stop()
     replies.cancel()
-    return memory.clear(account)
+    const cleared = memory.clear(account)
+    refresh()
+    return cleared
   })
   ipcMain.handle('assistant:cancel', event => { if (isFloating(event)) replies.cancel() })
   ipcMain.handle('assistant:showMenu', event => {

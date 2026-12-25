@@ -10,3 +10,19 @@
     letter-spacing: .04em;
   }
 }
+
+.home-page .reception {
+  small { margin-left: 12px; font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+  p { color: var(--text-secondary); font-size: 13px; }
+  button {
+    display: grid; align-items: center; width: 100%; text-align: left;
+    grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr) 60px 72px 16px; gap: 10px;
+    padding: 12px 10px; border: 0; border-bottom: 1px solid var(--border-color);
+    background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer;
+    &:hover { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+    strong, span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    strong { color: var(--text-primary); }
+    em { font-style: normal; color: var(--primary); }
+    em.overdue { color: #bf741f; }
+  }
+}

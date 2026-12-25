@@ -29,7 +29,7 @@ internal static class AssistantChatProbe
         return text;
     }
 
-    internal static IEnumerable<string> ReadLabels(AutomationElement root, double scale) {
+    internal static IEnumerable<string> ReadLabels(AutomationElement root, double scale, bool headerOnly = false) {
         Rect window = root.Current.BoundingRectangle;
         if (window.IsEmpty || window.Width < 240 * scale) yield break;
         var traversal = TreeWalker.ControlViewWalker;
@@ -45,7 +45,7 @@ internal static class AssistantChatProbe
                 if (info.IsOffscreen || box.IsEmpty || !box.IntersectsWith(window)) continue;
                 var type = info.ControlType;
                 if (type == ControlType.ListItem || type == ControlType.TreeItem) {
-                    if (box.Left < window.Left + window.Width * 0.45 &&
+                    if (!headerOnly && box.Left < window.Left + window.Width * 0.45 &&
                         true.Equals(item.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true))) {
                         var selected = Label(info.Name);
                         if (selected.Length != 0) yield return selected;
@@ -60,6 +60,7 @@ internal static class AssistantChatProbe
                 bool nearTop = y >= 0 && y < 82;
                 if (nearTop && (type == ControlType.Text || type == ControlType.TitleBar ||
                     info.AutomationId.IndexOf("ChatTitle", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                    if (headerOnly && (box.Left < window.Left + 200 * scale || box.Right > window.Right - 55 * scale)) continue;
                     if (box.Height <= 70 * scale && (box.Left > window.Left + 180 * scale || window.Width < 615 * scale)) {
                         var title = Label(info.Name);
                         if (title.Length != 0) yield return title;

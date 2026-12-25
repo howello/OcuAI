@@ -3,16 +3,28 @@ import { join } from 'node:path'
 import { app, clipboard } from 'electron'
 import { requestChatPaste, type PasteResult } from './assistantChatPaste'
 import type { ChatProbe } from './assistantContextService'
+import type { QueueOptions } from '../../shared/assistantQueue'
 
 function helper(name: string) {
   const dir = app.isPackaged ? join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron') : __dirname
   return join(dir, name)
 }
 
-export async function pasteCurrentChat(signal: AbortSignal, current: () => boolean, copied: string): Promise<PasteResult> {
-  if (process.platform !== 'win32') return 'manual'
-  return requestChatPaste(helper('AssistantChatPaste.exe'), signal, current,
-    () => clipboard.readText().replace(/\r\n/g, '\n') === copied.replace(/\r\n/g, '\n'))
+export async function pasteCurrentChat(signal: AbortSignal, current: () => boolean, copied: string,
+  name?: string, options?: QueueOptions): Promise<PasteResult> {
+  if (process.platform !== 'win32' || !name || !options?.autoPaste || options.draft === 'copy') return 'manual'
+  let prefixed = false
+  const stillCopied = () => clipboard.readText().replace(/\r\n/g, '\n') ===
+    (prefixed ? '\n' : '') + copied.replace(/\r\n/g, '\n')
+  try {
+    return await requestChatPaste(helper('AssistantChatPaste.exe'), signal, current, stillCopied, undefined, {
+      name, locate: options.locate, append: options.draft === 'append',
+      prefix() { clipboard.writeText('\n' + copied); prefixed = true }
+    })
+  } finally {
+    // 微信读取剪贴板略晚于键盘事件，只有仍为本次临时内容才恢复候选原文。
+    if (prefixed) setTimeout(() => { if (stillCopied()) clipboard.writeText(copied) }, 600).unref()
+  }
 }
 
 export const readChatWindow: ChatProbe = signal => new Promise(resolve => {

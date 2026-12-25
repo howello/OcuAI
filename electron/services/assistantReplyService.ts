@@ -222,6 +222,10 @@ export class AssistantReplyService {
     }
   }
 
+  knownPeople(account: string) {
+    return this.directory.peek(account)?.byKey
+  }
+
   person(key: string) {
     if (this.picker?.account !== this.config.getMyWxidCleaned() || !this.useChatHistory || !this.unlocked) return
     return this.picker?.people.find(person => person.key === key)
