@@ -855,7 +855,20 @@ class ChatService {
   /**
    * 获取会话列表（优化：先返回基础数据，不等待联系人信息加载）
    */
-  async getSessions(): Promise<{ success: boolean; sessions?: ChatSession[]; error?: string }> {
+  getSessions() {
+    return this.readSessions(false)
+  }
+
+  isAssistantConnected() {
+    return this.connected && wcdbService.isReady()
+  }
+
+  // 仅供主进程助手使用。保留群聊供窗口识别排除，不补公众号、不逐个计算未读数。
+  getAssistantSessions(selectedId?: string) {
+    return this.readSessions(true, selectedId)
+  }
+
+  private async readSessions(assistant: boolean, selectedId?: string): Promise<{ success: boolean; sessions?: ChatSession[]; error?: string }> {
     try {
       const connectResult = await this.ensureConnected()
       if (!connectResult.success) {
@@ -877,19 +890,8 @@ class ChatService {
         return { success: false, error: `会话表异常: ${detail}${tableInfo}${tables}${columns}` }
       }
 
-      const openimLocalTypeMap = await this.loadContactLocalTypeMapForEnterpriseOpenim(rows.map((row) =>
-        String(
-          row.username ||
-          row.user_name ||
-          row.userName ||
-          row.usrName ||
-          row.UsrName ||
-          row.talker ||
-          row.talker_id ||
-          row.talkerId ||
-          ''
-        ).trim()
-      ))
+      const openimLocalTypeMap = assistant ? undefined
+        : await this.loadContactLocalTypeMapForEnterpriseOpenim(rows.map(row => this.getSessionUsername(row)))
 
       // 转换为 ChatSession（先加载缓存，但不等待额外状态查询）
       const sessions: ChatSession[] = []
@@ -908,9 +910,10 @@ class ChatService {
           row.talkerId ||
           ''
 
+        if (assistant && ((selectedId && username !== selectedId) || this.isEnterpriseOpenimUsername(username))) continue
         let sessionLocalType = this.getSessionLocalType(row)
         if (!Number.isFinite(sessionLocalType) && this.isEnterpriseOpenimUsername(username)) {
-          sessionLocalType = openimLocalTypeMap.get(username)
+          sessionLocalType = openimLocalTypeMap?.get(username)
         }
         
         if (!this.shouldKeepSession(username, sessionLocalType)) continue
@@ -950,7 +953,7 @@ class ChatService {
           ? Math.floor(parsedMessageCountHint)
           : undefined
 
-        if (messageCountHint === undefined) {
+        if (!assistant && messageCountHint === undefined) {
           const cachedStats = this.getSessionStatsCacheEntry(username)
           if (cachedStats && cachedStats.entry && cachedStats.entry.stats && cachedStats.entry.stats.totalMessages) {
             messageCountHint = cachedStats.entry.stats.totalMessages
@@ -990,7 +993,7 @@ class ChatService {
 
         sessions.push(nextSession)
 
-        if (typeof messageCountHint === 'number') {
+        if (!assistant && typeof messageCountHint === 'number') {
           this.sessionMessageCountHintCache.set(username, messageCountHint)
           this.sessionMessageCountCache.set(username, {
             count: messageCountHint,
@@ -999,6 +1002,7 @@ class ChatService {
         }
       }
 
+      if (assistant) return { success: true, sessions }
       await this.addMissingOfficialSessions(sessions, myWxid)
       await this.applySyntheticUnreadCounts(sessions)
       sessions.sort((a, b) => Number(b.sortTimestamp || b.lastTimestamp || 0) - Number(a.sortTimestamp || a.lastTimestamp || 0))
@@ -2111,6 +2115,64 @@ class ChatService {
     })
   }
 
+  // 主通讯录与助手共用同一套好友、黑名单和历史好友判定。
+  private classifyContact(username: string, row: Record<string, any>): ContactInfo['type'] | undefined {
+    let type: ContactInfo['type']
+    const localType = this.getRowInt(row, ['local_type', 'localType', 'WCDB_CT_local_type'], 0)
+    const flag = this.getRowInt(row, ['flag', 'contact_flag', 'contactFlag', 'WCDB_CT_flag'], 0)
+    const quanPin = String(this.getRowField(row, ['quan_pin', 'quanPin', 'WCDB_CT_quan_pin']) || '').trim()
+    const alias = String(this.getRowField(row, ['alias', 'WCDB_CT_alias']) || '').trim()
+    const remark = String(this.getRowField(row, ['remark', 'WCDB_CT_remark']) || '').trim()
+    const loweredUsername = username.toLowerCase()
+    const isOpenimEnterprise = this.isEnterpriseOpenimUsername(username)
+    const isFormerFriendResidual = !username.startsWith('gh_') && (
+      (localType === 0 && quanPin) ||
+      (localType === 3 && flag !== 4 && (quanPin || alias || remark))
+    )
+    if (isOpenimEnterprise && !this.isAllowedEnterpriseOpenimByLocalType(username, localType)) {
+      return undefined
+    }
+    const isVisibleWeixinContact = loweredUsername.startsWith('weixin') && loweredUsername !== 'weixin'
+
+    if (username.endsWith('@chatroom')) {
+      type = 'group'
+    } else if (username.startsWith('gh_') && localType === 1 && !BUILTIN_OFFICIAL_HELPER_USERNAMES.has(username)) {
+      type = 'official'
+    } else if (!username.startsWith('gh_') && (flag & 8) === 8) {
+      type = 'blocked'
+    } else if (isFormerFriendResidual) {
+      type = 'former_friend'
+    } else if (isOpenimEnterprise) {
+      type = 'friend'
+    } else if (isVisibleWeixinContact) {
+      type = 'friend'
+    } else if (localType === 1 && !FRIEND_EXCLUDE_USERNAMES.has(username)) {
+      type = 'friend'
+    } else {
+      return undefined
+    }
+    return type
+  }
+
+  async getAssistantContacts(selectedId?: string): Promise<{ success: boolean; contacts?: ContactInfo[] }> {
+    const connection = await this.ensureConnected()
+    if (!connection.success) return { success: false }
+    const result = await wcdbService.getContactsCompact(selectedId ? [selectedId] : [])
+    if (!result.success || !result.contacts) return { success: false }
+    const contacts: ContactInfo[] = []
+    for (const row of result.contacts) {
+      const username = String(row.username || '').trim()
+      if (!username || (selectedId && username !== selectedId)) continue
+      const type = this.classifyContact(username, row)
+      if (!type) continue
+      contacts.push({
+        username, type, displayName: row.remark || row.nick_name || row.alias || username,
+        remark: row.remark, nickname: row.nick_name, alias: row.alias
+      })
+    }
+    return { success: true, contacts }
+  }
+
   private async getContactsInternal(options?: GetContactsOptions): Promise<{ success: boolean; contacts?: ContactInfo[]; error?: string }> {
     const isLiteMode = options?.lite === true
     const mode: 'lite' | 'full' = isLiteMode ? 'lite' : 'full'
@@ -2186,40 +2248,8 @@ class ChatService {
 
         if (!username) continue
 
-        let type: 'friend' | 'group' | 'official' | 'former_friend' | 'blocked' | 'other' = 'other'
-        const localType = this.getRowInt(row, ['local_type', 'localType', 'WCDB_CT_local_type'], 0)
-        const flag = this.getRowInt(row, ['flag', 'contact_flag', 'contactFlag', 'WCDB_CT_flag'], 0)
-        const quanPin = String(this.getRowField(row, ['quan_pin', 'quanPin', 'WCDB_CT_quan_pin']) || '').trim()
-        const alias = String(this.getRowField(row, ['alias', 'WCDB_CT_alias']) || '').trim()
-        const remark = String(this.getRowField(row, ['remark', 'WCDB_CT_remark']) || '').trim()
-        const loweredUsername = username.toLowerCase()
-        const isOpenimEnterprise = this.isEnterpriseOpenimUsername(username)
-        const isFormerFriendResidual = !username.startsWith('gh_') && (
-          (localType === 0 && quanPin) ||
-          (localType === 3 && flag !== 4 && (quanPin || alias || remark))
-        )
-        if (isOpenimEnterprise && !this.isAllowedEnterpriseOpenimByLocalType(username, localType)) {
-          continue
-        }
-        const isVisibleWeixinContact = loweredUsername.startsWith('weixin') && loweredUsername !== 'weixin'
-
-        if (username.endsWith('@chatroom')) {
-          type = 'group'
-        } else if (username.startsWith('gh_') && localType === 1 && !BUILTIN_OFFICIAL_HELPER_USERNAMES.has(username)) {
-          type = 'official'
-        } else if (!username.startsWith('gh_') && (flag & 8) === 8) {
-          type = 'blocked'
-        } else if (isFormerFriendResidual) {
-          type = 'former_friend'
-        } else if (isOpenimEnterprise) {
-          type = 'friend'
-        } else if (isVisibleWeixinContact) {
-          type = 'friend'
-        } else if (localType === 1 && !FRIEND_EXCLUDE_USERNAMES.has(username)) {
-          type = 'friend'
-        } else {
-          continue
-        }
+        const type = this.classifyContact(username, row)
+        if (!type) continue
 
         const displayName = row.remark || row.nick_name || row.alias || username
         const labels = isLiteMode ? [] : this.parseContactLabels(row, contactLabelNameMap)

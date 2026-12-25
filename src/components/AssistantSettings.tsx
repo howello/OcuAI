@@ -105,7 +105,7 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
             <span className="switch-slider"/>
           </label>
         </div>
-        <span className="form-hint">开启后，本工作号收到新的私聊文字时，无需点选联系人，助手会将近期对话、已有档案和匹配资料提交给所配模型并在小窗显示三条候选。不会触发后台历史摘要。可能产生额外费用。不会自动复制、粘贴或发送。</span>
+        <span className="form-hint">开启后，本工作号收到新的私聊文字时，助手会将近期对话、已有档案和匹配资料提交给所配模型并在小窗显示三条候选。不会触发后台历史摘要，可能产生额外费用。收到消息时不会操作微信。Windows 上点击候选会尝试粘贴到当前聊天，请先核对联系人，始终由你发送。</span>
         <span className="form-hint">{!state.useChatHistory || !state.configured ? '请先开启聊天历史并配置模型。' :
           !state.floating ? '小窗已隐藏，显示小窗后才会接收新消息。' : '仅在应用解锁且小窗显示时运行。跳过开启前的旧消息、群聊和非文字消息。'}</span>
       </div>}

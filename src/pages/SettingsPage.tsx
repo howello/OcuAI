@@ -77,6 +77,8 @@ const isMac = navigator.userAgent.toLowerCase().includes('mac')
 const isLinux = navigator.userAgent.toLowerCase().includes('linux')
 const isWindows = !isMac && !isLinux
 const MAC_KEY_FAQ_URL = 'https://github.com/hicccc77/WeFlow/blob/main/docs/MAC-KEY-FAQ.md'
+// 更新渠道入口暂时隐藏；渠道选择的状态与处理逻辑保留，恢复入口时改回 true。
+const SHOW_UPDATE_CHANNEL_SELECTOR = false
 const DEFAULT_GROUP_SUMMARY_SYSTEM_PROMPT = String(groupSummaryPrompt.defaultSystemPrompt || '').trim()
 
 const dbDirName = isMac ? '2.0b4.0.9 目录' : 'xwechat_files 目录'
@@ -5461,31 +5463,33 @@ JSON 输出格式：
           </div>
         )}
 
-        <div className="updates-card">
-          <div className="updates-card-header">
-            <h3>更新渠道</h3>
-            <span>切换渠道后会自动重新检查</span>
+        {SHOW_UPDATE_CHANNEL_SELECTOR && (
+          <div className="updates-card">
+            <div className="updates-card-header">
+              <h3>更新渠道</h3>
+              <span>切换渠道后会自动重新检查</span>
+            </div>
+            <div className="update-channel-grid">
+              {channelCards.map((channel) => {
+                const active = updateChannel === channel.id
+                return (
+                  <button
+                    key={channel.id}
+                    className={`update-channel-card ${active ? 'active' : ''}`}
+                    onClick={() => void handleUpdateChannelChange(channel.id)}
+                    disabled={active}
+                  >
+                    <div className="update-channel-title-row">
+                      <span className="title">{channel.title}</span>
+                      {active && <Check size={16} />}
+                    </div>
+                    <span className="desc">{channel.desc}</span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
-          <div className="update-channel-grid">
-            {channelCards.map((channel) => {
-              const active = updateChannel === channel.id
-              return (
-                <button
-                  key={channel.id}
-                  className={`update-channel-card ${active ? 'active' : ''}`}
-                  onClick={() => void handleUpdateChannelChange(channel.id)}
-                  disabled={active}
-                >
-                  <div className="update-channel-title-row">
-                    <span className="title">{channel.title}</span>
-                    {active && <Check size={16} />}
-                  </div>
-                  <span className="desc">{channel.desc}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
+        )}
       </div>
     )
   }

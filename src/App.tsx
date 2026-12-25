@@ -662,19 +662,6 @@ function App() {
             </div>
             <div className="agreement-content">
               <p>欢迎使用睛灵AI！在使用本软件前，请仔细阅读以下条款：</p>
-              <div className="agreement-notice">
-                <strong>这是免费软件，如果你是付费购买的话请骂死那个骗子。</strong>
-                <span className="agreement-notice-link">
-                  原项目：
-                  <a href="https://weflow.top" target="_blank" rel="noreferrer">
-                    官方网站
-                  </a>
-                  &nbsp;·&nbsp;
-                  <a href="https://github.com/hicccc77/WeFlow" target="_blank" rel="noreferrer">
-                    GitHub 仓库
-                  </a>
-                </span>
-              </div>
               <div className="agreement-text">
                 <h4>1. 数据安全</h4>
                 <p>本软件所有数据处理均在本地完成，不会上传任何聊天记录、个人信息到服务器。你的数据完全由你自己掌控。</p>

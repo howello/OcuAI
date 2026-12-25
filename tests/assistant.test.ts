@@ -1,12 +1,15 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { PassThrough } from 'node:stream'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, type ServerResponse } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ConfigService } from '../electron/services/config'
 import { AssistantReplyService } from '../electron/services/assistantReplyService'
+import { requestChatPaste } from '../electron/services/assistantChatPaste'
 import { listPeople, getReplyContext, textMessages, type AssistantChats } from '../electron/services/assistantContextService'
 import { readAssistantModel, streamReply, usesThinkingFallback } from '../electron/services/assistantStreamService'
 import { AssistantMemory, collectHistory, customerProfile, type MemoryRecord } from '../electron/services/assistantMemory'
@@ -243,6 +246,283 @@ function fixture(messages: Message[]): AssistantChats {
 }
 
 const chosen = listPeople(sessions, [], 'me').find(p => p.sessionId === 'friend')!
+
+test('名单预热与首次打开共用请求，窗口识别不阻塞选人，搜索可找到首屏外的私聊', async t => {
+  const f = await setup(t, res => res.end(done))
+  f.settings.assistantUseChatHistory = true
+  const rows = Array.from({ length: 1200 }, (_, i) => ({
+    username: 'p' + i, displayName: '模拟' + i, lastTimestamp: i + 1
+  })) as ChatSession[]
+  const events: AssistantStatus[] = []
+  const chats = fixture([])
+  let loads = 0
+  let resolveProbe!: (values: string[]) => void
+  const probe = new Promise<string[]>(resolve => { resolveProbe = resolve })
+  chats.getSessions = async () => assert.fail('不应加载主窗口会话')
+  chats.getAssistantSessions = async () => { loads++; return { success: true, sessions: rows } }
+  chats.getAssistantContacts = async () => ({ success: true, contacts: [] })
+  chats.getLatestMessages = async () => assert.fail('选人不读聊天正文')
+  const service = new AssistantReplyService(f.config, chats, {
+    copy: () => assert.fail(), delta: () => {}, status: status => events.push(status)
+  }, () => probe)
+  const last = () => {
+    const picker = events.at(-1)
+    assert.ok(picker?.state === 'picker')
+    return picker
+  }
+  service.syncContacts(true)
+  await service.openContacts()
+  assert.equal(loads, 1)
+  assert.equal(last().people.length, 10)
+  assert.equal(last().people[0].name, '模拟1199')
+  assert.ok(!last().people.some(p => p.active))
+  service.filterContacts('模拟')
+  assert.equal(last().people.length, 100)
+  service.filterContacts('模拟0')
+  assert.equal(last().people.length, 1)
+  resolveProbe(['模拟0'])
+  await delay(0)
+  assert.equal(last().query, '模拟0')
+  assert.equal(last().people[0].active, true)
+  const elapsed: number[] = []
+  for (let n = 0; n < 20; ++n) {
+    service.cancel()
+    const start = performance.now()
+    const opened = service.openContacts()
+    assert.equal(last().people.length, 10)
+    elapsed.push(performance.now() - start)
+    await opened
+  }
+  t.diagnostic('20 warm opens, main process only, max ms = ' + Math.max(...elapsed).toFixed(2))
+  assert.equal(events.filter(e => e.state === 'loading').length, 1)
+  assert.equal(loads, 1)
+  await service.openContacts(true)
+  assert.equal(loads, 2)
+  service.reset()
+})
+
+test('名单按账号隔离，断开、锁定、关闭历史和隐藏浮窗时释放。过期识别不能覆盖新名单', async t => {
+  const f = await setup(t, res => res.end(done))
+  f.settings.assistantUseChatHistory = true
+  const chats = fixture([])
+  let connected = true, reads = 0, subscriptions = 0
+  const events: AssistantStatus[] = []
+  chats.isAssistantConnected = () => connected
+  chats.getSessions = async () => {
+    reads++
+    return connected ? { success: true, sessions } : { success: false }
+  }
+  chats.addDbMonitorListener = () => { subscriptions++; return () => { subscriptions-- } }
+  let first: ((titles: string[]) => void) | undefined
+  const service = new AssistantReplyService(f.config, chats, {
+    status: value => events.push(value), copy: () => {}, delta: () => {}
+  }, () => first ? Promise.resolve([]) : new Promise(resolve => { first = resolve }))
+  await service.openContacts()
+  f.config.getMyWxidCleaned = () => 'second'
+  await service.openContacts()
+  assert.ok(first)
+  first(['昵称'])
+  await delay(0)
+  const last = events.at(-1)
+  assert.ok(last?.state === 'picker' && !last.people.some(p => p.active || p.key === chosen.key))
+  assert.equal(reads, 2)
+  assert.equal(subscriptions, 1)
+  connected = false
+  await service.openContacts()
+  assert.equal(events.at(-1)?.state, 'error')
+  assert.equal(subscriptions, 0)
+  connected = true
+  await service.openContacts()
+  service.setLocked(true)
+  service.syncContacts(true)
+  assert.equal(subscriptions, 0)
+  service.setLocked(false)
+  await service.openContacts()
+  service.syncContacts(false)
+  assert.equal(subscriptions, 0)
+  await service.openContacts()
+  f.settings.assistantUseChatHistory = false
+  await service.openContacts()
+  const off = events.at(-1)
+  assert.ok(off?.state === 'picker' && !off.history && !off.people.length)
+  assert.equal(subscriptions, 0)
+  assert.equal(reads, 6)
+})
+
+test('多条会话变化合并刷新，只在下次展开时更新次序，不移动正在选择的联系人', async t => {
+  const f = await setup(t, res => res.end(done))
+  f.settings.assistantUseChatHistory = true
+  const chats = fixture([])
+  const names: string[] = []
+  let changed!: () => void
+  let reads = 0
+  chats.addDbMonitorListener = listener => {
+    changed = () => listener('session', '')
+    return () => {}
+  }
+  chats.getSessions = async () => {
+    reads++
+    return { success: true, sessions: sessions.map(row =>
+      row.username === 'friend' && reads > 1 ? { ...row, lastTimestamp: 50 } : row) }
+  }
+  const service = new AssistantReplyService(f.config, chats, {
+    status: value => { if (value.state === 'picker') names.push(value.people[0].name) },
+    copy: () => {}, delta: () => {}
+  })
+  await service.openContacts()
+  changed()
+  changed()
+  changed()
+  await delay(3100)
+  assert.equal(reads, 2)
+  assert.deepEqual(names, ['最新'])
+  await service.openContacts()
+  assert.deepEqual(names, ['最新', '昵称'])
+  assert.equal(reads, 2)
+  service.reset()
+})
+
+test('点选后只核对所选私聊，保留同名提示。选中的人已被拉黑时不取正文', async () => {
+  const chats = fixture([])
+  const ids: string[] = []
+  let blocked = false
+  let reads = 0
+  chats.getAssistantSessions = async id => { ids.push(id!); return { success: true, sessions } }
+  chats.getAssistantContacts = async id => {
+    ids.push(id!)
+    return { success: true, contacts: [{ username: 'friend', displayName: '测试', type: blocked ? 'blocked' : 'friend' }] }
+  }
+  chats.getLatestMessages = async id => {
+    assert.equal(id, 'friend')
+    reads++
+    return { success: true, messages: [msg(1, '提问', 2)] }
+  }
+  const signal = new AbortController().signal
+  const person = { ...chosen, hint: '同名提示' }
+  assert.equal((await getReplyContext(chats, 'me', signal, person)).hint, person.hint)
+  blocked = true
+  await assert.rejects(getReplyContext(chats, 'me', signal, person), /重新选择/)
+  assert.equal(reads, 1)
+  assert.deepEqual(ids, Array(4).fill('friend'))
+})
+
+test('候选须主动点击才复制并请求粘贴一次。仅复制、取消、锁定和定位失败分别处理', async t => {
+  const f = await setup(t, res => res.end(chunk('第一条\n---\n第二条\n第二段\n---\n第三条') + done))
+  const statuses: AssistantStatus[] = []
+  let pastes = 0
+  let stop!: () => void
+  const service = new AssistantReplyService(f.config, fixture([]), {
+    status: value => statuses.push(value), delta: () => {}, copy: value => f.copied.push(value),
+    paste: async (signal, current, choice) => {
+      pastes++
+      assert.equal(choice, f.copied.at(-1))
+      assert.ok(current())
+      if (pastes === 2) throw new Error('no editor')
+      if (pastes === 3) {
+        await new Promise<void>(resolve => { stop = resolve })
+        assert.ok(signal.aborted && !current())
+      }
+      return 'requested'
+    }
+  })
+  await service.generate()
+  assert.equal(pastes, 0)
+  assert.deepEqual(f.copied, [])
+  await Promise.all([service.copyChoice(1, 1, true), service.copyChoice(1, 0, true)])
+  assert.deepEqual(f.copied, ['第二条\n第二段'])
+  const pasted = statuses.at(-1)
+  assert.ok(pasted?.state === 'done' && pasted.delivery === 'requested')
+  await service.generate()
+  await service.copyChoice(2, 0)
+  assert.equal(pastes, 1)
+  await service.generate()
+  await service.copyChoice(3, 2, true)
+  const manual = statuses.at(-1)
+  assert.ok(manual?.state === 'done' && manual.delivery === 'manual')
+  assert.equal(f.copied.at(-1), '第三条')
+  await service.generate()
+  const pending = service.copyChoice(4, 2, true)
+  service.setLocked(true)
+  stop()
+  await pending
+  assert.equal(statuses.at(-1)?.state, 'idle')
+  await service.copyChoice(4, 2, true)
+  assert.equal(pastes, 3)
+})
+
+test('粘贴辅助程序只有在输入框就绪、任务有效且剪贴板未变时才收到一次许可', async () => {
+  for (const mode of ['ok', 'clipboard', 'cancel', 'focus', 'stale', 'changedAfterReady', 'missing']) {
+    const signal = new AbortController()
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), exitCode: null, kill: () => true
+    })
+    let sent = ''
+    child.stdin.on('data', bytes => { sent += bytes.toString() })
+    let current = true
+    const result = requestChatPaste('dummy', signal.signal, () => current, () => mode !== 'clipboard',
+      () => child as unknown as ChildProcessWithoutNullStreams)
+    if (mode === 'cancel') signal.abort()
+    if (mode === 'stale') current = false
+    if (mode === 'missing') child.emit('error', new Error('missing'))
+    if (mode !== 'focus') {
+      child.stdout.write('REA')
+      child.stdout.write('DY\r\n')
+      child.stdout.write('READY\n')
+    }
+    child.emit('close', mode === 'changedAfterReady' ? 2 : 0)
+    assert.equal(await result, mode === 'ok' ? 'requested' : ['clipboard', 'changedAfterReady'].includes(mode) ? 'changed' : 'manual')
+    assert.equal(sent, ['ok', 'changedAfterReady'].includes(mode) ? 'PASTE\n' : '')
+  }
+})
+
+test('微信仅显示面板时，悬停、聚焦和粘贴逐步授权。移动、遮挡、中途取消与剪贴板变更均中止', async () => {
+  for (const mode of ['ok', 'moved', 'covered', 'noCursor', 'skipFocus', 'cancel', 'changed', 'lostFocus']) {
+    const controller = new AbortController()
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), exitCode: null, kill: () => true
+    })
+    const commands: string[] = []
+    child.stdin.on('data', bytes => commands.push(bytes.toString().trim()))
+    let copied = true
+    const result = requestChatPaste('dummy', controller.signal, () => true, () => copied,
+      () => child as unknown as ChildProcessWithoutNullStreams)
+    child.stdout.write('HOV')
+    child.stdout.write('ER\r\n')
+    assert.deepEqual(commands, ['CHECK'])
+    if (mode === 'cancel') controller.abort()
+    if (mode === 'changed') copied = false
+    if (mode === 'skipFocus') child.stdout.write('READY\n')
+    const failure = mode === 'covered' ? 16 : mode === 'moved' ? 17 : mode === 'noCursor' ? 18 : 0
+    if (!failure) child.stdout.write('FOCUS\n')
+    if (!failure && mode !== 'lostFocus') child.stdout.write('READY\n')
+    child.emit('close', mode === 'lostFocus' ? 13 : failure)
+    const delivery = await result
+    if (mode === 'ok') {
+      assert.equal(delivery, 'requested')
+      assert.deepEqual(commands, ['CHECK', 'CLICK', 'PASTE'])
+    } else {
+      assert.deepEqual(commands, mode === 'lostFocus' ? ['CHECK', 'CLICK'] : ['CHECK'])
+      if (failure || mode === 'lostFocus') assert.ok(typeof delivery === 'object' && delivery.reason.length > 0)
+      else assert.equal(delivery, mode === 'changed' ? 'changed' : 'manual')
+    }
+  }
+})
+
+test('微信兼容定位失败时给出具体原因，不向未就绪的窗口发出点击或粘贴许可', async () => {
+  const failures = new Map([[19, '控件'], [20, '布局'], [21, '聊天区'], [22, '太小'], [23, '位置']])
+  for (const [code, hint] of failures) {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), exitCode: code, kill: () => true
+    })
+    const result = requestChatPaste('dummy', new AbortController().signal, () => true, () => true,
+      () => child as unknown as ChildProcessWithoutNullStreams)
+    if (code === 22 || code === 23) child.stdout.write('HOVER\n')
+    child.emit('close', code)
+    const delivery = await result
+    assert.ok(typeof delivery === 'object' && delivery.reason.includes(hint))
+    assert.equal(child.stdin.read()?.toString() || '', code >= 22 ? 'CHECK\n' : '')
+  }
+})
 
 test('各咨询阶段有独立指引，处理否定、假设和阶段回退，仅依据对方文字判断', () => {
   const examples = [
@@ -1288,8 +1568,10 @@ test('自动拟稿只提交来信对应的会话，生成后不自动复制，�
   assert.equal(clinic.autoDraftEnabled('me'), true)
   assert.equal(clinic.autoDraftEnabled('other'), false)
   const { memory } = profileStore()
+  let pasted = 0
   const service = new AssistantReplyService(f.config, mock.chats, {
-    copy: value => f.copied.push(value), status: value => statuses.push(value), delta: () => {}
+    copy: value => f.copied.push(value), status: value => statuses.push(value), delta: () => {},
+    paste: async () => { pasted++; return 'requested' }
   }, undefined, memory, clinic)
   mock.add('friend', '合成检查问题')
   const person = listPeople(mock.people, [], 'me').find(p => p.sessionId === 'friend')!
@@ -1304,13 +1586,15 @@ test('自动拟稿只提交来信对应的会话，生成后不自动复制，�
   assert.match(f.bodies[0].messages[1].content, /合成检查问题/)
   assert.equal(f.copied.length, 0)
   mock.add('friend', '新的问题')
-  await service.copyChoice(ready.requestId, 0)
+  await service.copyChoice(ready.requestId, 0, true)
   assert.equal(f.copied.length, 0)
+  assert.equal(pasted, 0)
   await service.generate(person.key, original)
   assert.equal(f.bodies.length, 1)
   await service.generate(person.key, draft())
-  await service.copyChoice(2, 1)
-  await service.copyChoice(2, 1)
+  assert.equal(pasted, 0)
+  await Promise.all([service.copyChoice(2, 1, true), service.copyChoice(2, 1, true)])
+  assert.equal(pasted, 1)
   assert.deepEqual(f.copied, ['了解需求'])
   assert.equal(f.bodies.length, 2)
 })

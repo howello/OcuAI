@@ -86,8 +86,23 @@ html:has(.reply-float), body:has(.reply-float) {
     gap: 6px;
     grid-template-rows: repeat(3, minmax(0, 1fr));
   }
+  .reply-choice-row { position: relative; min-height: 0; }
+  .reply-copy {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    position: absolute;
+    right: 6px;
+    top: 4px;
+    padding: 5px 7px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: #136c54;
+    &:hover { background: #d8eee6; }
+  }
   .reply-choice {
     display: flex;
+    height: 100%;
     gap: 9px;
     width: 100%;
     align-items: center;
@@ -114,12 +129,20 @@ html:has(.reply-float), body:has(.reply-float) {
   .reply-wait { width: 65%; height: 7px; border-radius: 5px; background: #dcebe5; }
   .reply-choice {
     flex-direction: column;
-    justify-content: center;
+    justify-content: flex-start;
     align-items: stretch;
     gap: 5px;
-    padding: 8px 12px;
+    padding: 10px 12px 7px;
   }
-  .reply-strategy { display: flex; font-size: 12px; color: #247560; font-weight: 600; }
+  .reply-strategy {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: #247560;
+    font-weight: 600;
+    small { font-size: 11px; color: #526f66; font-weight: 400; }
+  }
   .reply-content, .reply-message { white-space: pre-wrap; }
   .reply-content { min-height: 0; }
   .reply-back { margin-left: -6px; }

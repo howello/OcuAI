@@ -4,7 +4,8 @@ import type { chatService, ChatSession, ContactInfo, Message } from './chatServi
 import { AssistantError } from './assistantStreamService'
 
 export type AssistantChats = Pick<typeof chatService, 'getSessions' | 'getLatestMessages'>
-  & Partial<Pick<typeof chatService, 'getContacts' | 'getMessagesByOffsetStable' | 'addDbMonitorListener'>>
+  & Partial<Pick<typeof chatService, 'getContacts' | 'getMessagesByOffsetStable' | 'addDbMonitorListener'
+    | 'getAssistantSessions' | 'getAssistantContacts' | 'isAssistantConnected'>>
 export type ChatProbe = (signal: AbortSignal) => Promise<string[]>
 export type TextMessage = {
   time: number
@@ -30,57 +31,78 @@ export function accountKey(account: string) {
   return createHash('sha256').update(account).digest('hex')
 }
 
+// 只索引名字和标识。不保留会话摘要，重名或群名不能让某个私聊被误标为当前聊天。
+function indexTitles(sessions: ChatSession[], contacts: ContactInfo[]) {
+  const ids = new Map<string, string>()
+  const groups = new Set<string>()
+  const add = (id: string, group: boolean, values: (string | undefined)[]) => {
+    for (const value of values) {
+      const name = clean(value)
+      if (!name) continue
+      if (group) groups.add(name)
+      ids.set(name, ids.has(name) && ids.get(name) !== id ? '' : id)
+    }
+  }
+  for (const contact of contacts) {
+    add(contact.username, contact.type === 'group', [contact.displayName, contact.remark, contact.nickname, contact.alias, contact.username])
+  }
+  for (const s of sessions) add(s.username, s.username.endsWith('@chatroom'), [s.displayName, s.username])
+  return (titles: string[]) => {
+    const names = titles.map(clean).filter(Boolean)
+    const groupDetected = names.some(name => groupTitle(name) || groups.has(name))
+    const matches = new Set(names.filter(name => ids.has(name)).map(name => ids.get(name)))
+    return { groupDetected, activeId: !groupDetected && matches.size === 1 ? [...matches][0] : undefined }
+  }
+}
+
 export function listPeople(sessions: ChatSession[], contacts: ContactInfo[], account: string, titles: string[] = []): ChatPerson[] {
   if (!account) return []
   const directory = new Map(contacts.map(item => [item.username, item]))
-  const names = new Set(titles.map(clean).filter(Boolean))
-  const matches = new Set<string>()
+  const activeId = titles.length ? indexTitles(sessions, contacts)(titles).activeId : undefined
   const duplicate = new Map<string, number>()
-  for (const contact of contacts) {
-    if ([contact.displayName, contact.remark, contact.nickname, contact.alias, contact.username]
-      .some(value => names.has(clean(value)))) matches.add(contact.username)
-  }
   const result: ChatPerson[] = []
   const seen = new Set<string>()
   for (const session of sessions) {
     const id = session.username
     const contact = directory.get(id)
-    if (names.has(clean(session.displayName)) || names.has(clean(id))) matches.add(id)
     if (seen.has(id) || !isPersonal(session, account, contact) || !(session.lastTimestamp > 0)) continue
     seen.add(id)
     const name = contact?.remark || contact?.displayName || session.displayName || id
     duplicate.set(clean(name), (duplicate.get(clean(name)) || 0) + 1)
     result.push({ key: accountKey(account + '\0' + id), sessionId: id, name, last: session.lastTimestamp })
   }
-  const group = [...names].some(groupTitle)
   for (const person of result) {
-    person.active = !group && matches.size === 1 && matches.has(person.sessionId)
+    person.active = person.sessionId === activeId
     if ((duplicate.get(clean(person.name)) || 0) > 1) person.hint = '同名 · ' + person.sessionId.slice(-6)
   }
   return result.sort((a, b) => b.last - a.last)
 }
 
-export async function fetchPicker(chats: AssistantChats, account: string, signal: AbortSignal, probe?: ChatProbe) {
+export function assistantSessions(chats: AssistantChats, selectedId?: string) {
+  return chats.getAssistantSessions?.(selectedId) ?? chats.getSessions()
+}
+
+async function readDirectory(chats: AssistantChats, account: string, signal: AbortSignal, selectedId?: string) {
   if (!account) throw new AssistantError('请先选择微信账号。')
-  const [result, titles, directory] = await Promise.all([
-    chats.getSessions(),
-    probe?.(signal).catch(() => []) ?? [],
-    chats.getContacts?.({ lite: true }).catch(() => undefined)
+  const [result, directory] = await Promise.all([
+    assistantSessions(chats, selectedId),
+    chats.getAssistantContacts?.(selectedId) ?? chats.getContacts?.({ lite: true })
   ])
   signal.throwIfAborted()
   if (!result.success || !result.sessions) throw new AssistantError('无法读取会话，请检查聊天数据连接。')
-  const contacts = directory?.success ? directory.contacts || [] : []
-  const people = listPeople(result.sessions, contacts, account, titles)
-  const names = new Set(titles.map(clean).filter(Boolean))
-  const groupDetected = names.size > 0 && ([...names].some(groupTitle)
-    || result.sessions.some(s => s.username?.endsWith('@chatroom') && (names.has(clean(s.displayName)) || names.has(clean(s.username))))
-    || contacts.some(c => c.type === 'group' && names.has(clean(c.displayName))))
-  if (groupDetected) for (const person of people) person.active = false
-  return { people, groupDetected }
+  if (directory && !directory.success) throw new AssistantError('无法核对联系人，请刷新后重试。')
+  const sessions = selectedId ? result.sessions.filter(s => s.username === selectedId) : result.sessions
+  return { sessions, contacts: directory?.contacts || [] }
+}
+
+export async function fetchPicker(chats: AssistantChats, account: string, signal: AbortSignal) {
+  const { sessions, contacts } = await readDirectory(chats, account, signal)
+  return { people: listPeople(sessions, contacts, account), match: indexTitles(sessions, contacts) }
 }
 
 export async function fetchPeople(chats: AssistantChats, account: string, signal: AbortSignal) {
-  return (await fetchPicker(chats, account, signal)).people
+  const { sessions, contacts } = await readDirectory(chats, account, signal)
+  return listPeople(sessions, contacts, account)
 }
 
 export function publicPerson({ key, name, hint, active, last }: ChatPerson): Person {
@@ -110,9 +132,14 @@ export function forModel(messages: TextMessage[]) {
   return messages.map(({ time, speaker, text }) => ({ time: new Date(time * 1000).toLocaleString('zh-CN'), speaker, text }))
 }
 
+export function conversationRows(messages: Message[], sessionId: string) {
+  return messages.filter(m => (!('sessionId' in m) || !m.sessionId || m.sessionId === sessionId)
+    && (m.isSend === 0 || m.isSend === 1) && m.localType !== 10000 && m.localType !== 10002)
+    .sort((a, b) => b.createTime - a.createTime || b.sortSeq - a.sortSeq || b.localId - a.localId)
+}
+
 export function lastIncoming(messages: Message[], sessionId: string) {
-  const last = messages.filter(m => !('sessionId' in m) || !m.sessionId || m.sessionId === sessionId)
-    .sort((a, b) => b.createTime - a.createTime || b.sortSeq - a.sortSeq || b.localId - a.localId)[0]
+  const last = conversationRows(messages, sessionId)[0]
   if (!last || last.isSend !== 0 || last.localType !== 1 || !last.parsedContent?.trim() ||
     /^(我通过了你的朋友验证|以上是打招呼|对方撤回了一条消息)/.test(last.parsedContent)) return undefined
   const row = textMessages([last], sessionId)[0]
@@ -121,18 +148,20 @@ export function lastIncoming(messages: Message[], sessionId: string) {
 
 export async function getReplyContext(chats: AssistantChats, account: string, signal: AbortSignal,
   selected: ChatPerson | string, valid: () => boolean = () => true) {
-  // 用户点选后重新检查本账号的私聊列表。会话消失时不回退到其他人。
+  // 浮窗选择保留在主进程，点人后只重新核对选中的私聊。话术页传入的散列仍需反查。
   if (!selected || !account) throw new AssistantError('请先选择咨询者。')
   const key = typeof selected === 'string' ? selected : selected.key
-  const confirmed = (await fetchPeople(chats, account, signal)).find(p => p.key === key)
+  const { sessions, contacts } = await readDirectory(chats, account, signal, typeof selected === 'string' ? undefined : selected.sessionId)
+  const confirmed = listPeople(sessions, contacts, account).find(p => p.key === key)
   if (!valid() || !confirmed || (typeof selected !== 'string' && confirmed.sessionId !== selected.sessionId)) {
     throw new AssistantError('会话已变化，请重新选择。')
   }
+  if (typeof selected !== 'string' && selected.hint) confirmed.hint = selected.hint
   const latest = await chats.getLatestMessages(confirmed.sessionId, 50)
   signal.throwIfAborted()
   if (!latest.success) throw new AssistantError('无法读取该私聊的消息。')
   const rows = (latest.messages || []).filter(m => !('sessionId' in m) || m.sessionId === confirmed.sessionId)
-  const last = [...rows].sort((a, b) => b.createTime - a.createTime || b.sortSeq - a.sortSeq || b.localId - a.localId)[0]
+  const last = conversationRows(rows, confirmed.sessionId)[0]
   if (last?.isSend === 0 && (last.localType !== 1 || !last.parsedContent?.trim())) {
     throw new AssistantError('最后一条消息不是可读取的文字，请先在微信核对图片、语音或附件。')
   }

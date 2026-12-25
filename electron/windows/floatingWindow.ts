@@ -3,10 +3,7 @@ import { join } from 'node:path'
 import type { AssistantPoint, AssistantStatus } from '../../shared/assistant'
 import type { ConfigService } from '../services/config'
 
-const idle = { width: 72, height: 72 }
-const preview = { width: 384, height: 464 }
-const extended = { width: 384, height: 548 }
-const notice = { width: 320, height: 176 }
+import { assistantLayout, bubble as idle, rail } from '../../shared/assistantLayout'
 
 // 始终保存收起时的位置，展开时向左上延伸。坐标是虚拟桌面的 DIP，可为负数。
 function fit(bounds: Rectangle) {
@@ -21,6 +18,9 @@ function fit(bounds: Rectangle) {
 export class FloatingWindow {
   win?: BrowserWindow
   private anchor?: AssistantPoint
+  private open = false
+  private detail = false
+  side: 'left' | 'right' | 'below' = 'right'
   private size = idle
   private saveTimer?: ReturnType<typeof setTimeout>
 
@@ -90,19 +90,21 @@ export class FloatingWindow {
   private layout = () => {
     if (!this.win || !this.anchor) return
     this.anchor = fit({ ...this.anchor, ...idle })
-    const { width, height } = this.size
-    this.win.setBounds(fit({
-      x: this.anchor.x + idle.width - width,
-      y: this.anchor.y + idle.height - height,
-      width, height
-    }))
+    const area = screen.getDisplayMatching({ ...this.anchor, ...idle }).workArea
+    const { bounds, side } = assistantLayout(this.anchor, area, this.open, this.detail)
+    const flip = this.side !== side
+    this.side = side
+    this.size = bounds
+    this.win.setBounds(bounds)
+    if (flip) this.win.webContents.send('assistant:side', side)
   }
 
-  resizeFor(state: AssistantStatus['state'], price: boolean) {
-    const size = state === 'idle' ? idle : state === 'done' ? notice : price ? extended : state === 'error' ? notice : preview
-    if (this.size === size) return
-    this.size = size
-    if (process.platform === 'win32') this.win?.setFocusable(size !== idle)
+  resizeFor(state: AssistantStatus['state'], detail: boolean) {
+    const open = state !== 'idle'
+    if (open === this.open && this.detail === detail) return
+    if (process.platform === 'win32' && open !== this.open) this.win?.setFocusable(open)
+    this.open = open
+    this.detail = detail
     this.layout()
   }
 
@@ -111,7 +113,8 @@ export class FloatingWindow {
     // 非整数缩放下 getBounds 会把 72 DIP 向上取整为 73。反复回写会使窗口随拖动变大。
     const { width, height } = this.size
     const bounds = fit({ x: Math.round(x), y: Math.round(y), width, height })
-    this.anchor = { x: bounds.x + width - idle.width, y: bounds.y + height - idle.height }
+    const offset = this.side === 'right' && this.detail ? Math.max(0, width - rail.width) : 0
+    this.anchor = { x: bounds.x + width - offset - idle.width, y: bounds.y + height - idle.height }
     this.win.setBounds(bounds)
     clearTimeout(this.saveTimer)
     this.saveTimer = setTimeout(() => this.savePosition(), 250)

@@ -4,6 +4,7 @@ import crypto from 'crypto'
 import Store from 'electron-store'
 import { expandHomePath } from '../utils/pathUtils'
 import { CacheMapStore } from './cacheMapStore'
+import { queueOptions, type QueueOptions } from '../../shared/assistantQueue'
 
 // 条件导入 electron（Worker 环境中不可用）
 let app: any = null
@@ -98,6 +99,7 @@ interface ConfigSchema {
   assistantFloatingY?: number
   assistantUseChatHistory: boolean
   assistantRecentCount: number
+  assistantQueueOptions: QueueOptions
   assistantMaxTokens: number
   assistantTemperature: number
   assistantTimeoutMs: number
@@ -257,6 +259,7 @@ export class ConfigService {
       assistantFloatingEnabled: true,
       assistantUseChatHistory: false,
       assistantRecentCount: 10,
+      assistantQueueOptions: queueOptions(),
       assistantMaxTokens: 360,
       assistantTemperature: 0.7,
       assistantTimeoutMs: 30_000,

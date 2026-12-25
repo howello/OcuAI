@@ -11,10 +11,10 @@ ManifestDPIAware true
 
 ; 在安装开始前修正安装目录
 !macro preInit
-  ; 如果安装目录不以 WeFlow 结尾，自动追加
+  ; 如果安装目录不以应用目录名结尾，自动追加
   ${WordFind} "$INSTDIR" "\" "-1" $R0
-  ${If} $R0 != "WeFlow"
-    StrCpy $INSTDIR "$INSTDIR\WeFlow"
+  ${If} $R0 != "${APP_FILENAME}"
+    StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
   ${EndIf}
 !macroend
 

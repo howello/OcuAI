@@ -1,21 +1,28 @@
-name: Anti-Spam
+name: 反垃圾 Issue 检测
 
+# 自动触发已停用，仅保留手动触发
 on:
-  issues:
-    types: [opened, edited]
+  # issues:
+  #   types: [opened, edited]
+  workflow_dispatch:
 
 permissions:
   issues: write
 
 jobs:
   check-spam:
+    name: 检测垃圾 Issue
     runs-on: ubuntu-latest
     steps:
-      - name: Check for spam
+      - name: 检测垃圾内容
         uses: actions/github-script@v7
         with:
           script: |
             const issue = context.payload.issue;
+            if (!issue) {
+              core.info("No issue payload.");
+              return;
+            }
             const title = (issue.title || '').toLowerCase();
             const body = (issue.body || '').toLowerCase();
             const text = title + ' ' + body;

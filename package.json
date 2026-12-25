@@ -81,11 +81,11 @@
     "appId": "com.WeFlow.app",
     "publish": {
       "provider": "github",
-      "owner": "hicccc77",
-      "repo": "WeFlow",
+      "owner": "howello",
+      "repo": "OcuAI",
       "releaseType": "release"
     },
-    "productName": "WeFlow",
+    "productName": "OcuAI",
     "artifactName": "${productName}-${version}-Setup.${ext}",
     "directories": {
       "output": "release"
@@ -263,6 +263,7 @@
     "afterPack": "scripts/after-pack.cjs",
     "asarUnpack": [
       "dist-electron/AssistantChatProbe.exe",
+      "dist-electron/AssistantChatPaste.exe",
       "node_modules/silk-wasm/**/*",
       "node_modules/sherpa-onnx-node/**/*",
       "node_modules/sherpa-onnx-*/*",

@@ -690,9 +690,9 @@ export class KeyServiceMac {
       const isDevElectron = process.execPath.includes('/node_modules/electron/')
       if (normalizedDetail.includes('task_for_pid:5')) {
         if (isDevElectron) {
-          return `无法附加到微信进程（task_for_pid 被拒绝）。当前为开发环境 Electron：${process.execPath}\n建议使用打包后的 WeFlow.app（已携带调试 entitlements）再重试。`
+          return `无法附加到微信进程（task_for_pid 被拒绝）。当前为开发环境 Electron：${process.execPath}\n建议使用打包后的 OcuAI.app（已携带调试 entitlements）再重试。`
         }
-        return '无法附加到微信进程（task_for_pid 被系统拒绝）。请确认当前运行程序已正确签名并包含调试 entitlements，优先使用打包版 WeFlow.app。'
+        return '无法附加到微信进程（task_for_pid 被系统拒绝）。请确认当前运行程序已正确签名并包含调试 entitlements，优先使用打包版 OcuAI.app。'
       }
       if (normalizedDetail.includes('thread_get_state_failed')) {
         return `无法附加到进程：系统拒绝读取线程状态（${normalizedDetail}）。`

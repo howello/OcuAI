@@ -1,6 +1,6 @@
 import { app, clipboard, ipcMain, Menu, safeStorage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
-import { readChatWindow } from './services/assistantChatProbe'
+import { pasteCurrentChat, readChatWindow } from './services/assistantChatProbe'
 import { AssistantMemory, customerProfile, localMemoryStore, type MemoryStore } from './services/assistantMemory'
 import type { AssistantPoint, AssistantState, AssistantTab } from '../shared/assistant'
 import type { ConfigService } from './services/config'
@@ -28,11 +28,12 @@ interface AssistantOptions {
 
 export function registerAssistant({ config, chats, mainWindow, onboardingWindow, navigateMain, copy, probe, memoryStore, clinicStore }: AssistantOptions) {
   const refresh = () => {
+    replies.syncContacts(!!floating.win?.isVisible())
     void inbox.sync()
     const win = mainWindow()
     if (win && !win.isDestroyed()) win.webContents.send('assistant:stateChange')
   }
-  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.cancel() })
+  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.syncContacts(false); replies.cancel() })
   let collapse: ReturnType<typeof setTimeout> | undefined
 
   const clinic = clinicStore ?? new AssistantClinic(join(app.getPath('userData'), 'assistant-clinic'))
@@ -42,6 +43,8 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
   const phrases = new AssistantPhrases(clinic, chats, memory, writeText)
   const replies = new AssistantReplyService(config, chats, {
     copy: writeText,
+    // 隔离测试使用内存剪贴板，绝不唤起系统微信。
+    paste: copy ? undefined : pasteCurrentChat,
     delta: text => floating.win?.webContents.send('assistant:stream', text),
     status: status => {
       inbox.status(status.state)
@@ -51,7 +54,8 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
       if (status.state === 'done' || status.state === 'error') {
         refresh()
         if (status.state === 'done' || !status.target?.price) {
-          collapse = setTimeout(() => replies.cancel(), status.state === 'done' ? 2000 : 8000)
+          const delay = status.state === 'error' ? 8000 : status.delivery === 'manual' || status.delivery === 'changed' ? 4500 : 2000
+          collapse = setTimeout(() => replies.cancel(), delay)
         }
       }
     }
@@ -127,8 +131,11 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
   const isFloating = (event: IpcMainInvokeEvent) => from(event, floating.win)
   const isMain = (event: IpcMainInvokeEvent) => from(event, mainWindow())
-  ipcMain.handle('assistant:showContacts', event => {
-    if (isFloating(event) && floating.win?.isVisible()) void replies.openContacts()
+  ipcMain.handle('assistant:showContacts', (event, force) => {
+    if (isFloating(event) && floating.win?.isVisible()) void replies.openContacts(force === true)
+  })
+  ipcMain.on('assistant:filterContacts', (event, query) => {
+    if (isFloating(event) && floating.win?.isVisible()) replies.filterContacts(query)
   })
   ipcMain.handle('assistant:generate', (event, key: string) => {
     if (isFloating(event) && floating.win?.isVisible() && typeof key === 'string') {
@@ -239,8 +246,8 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
     }
     return getState()
   })
-  ipcMain.handle('assistant:copyChoice', (event, requestId: number, index: number) => {
-    if (isFloating(event) && floating.win?.isVisible()) return replies.copyChoice(requestId, index)
+  ipcMain.handle('assistant:copyChoice', (event, requestId: number, index: number, paste) => {
+    if (isFloating(event) && floating.win?.isVisible()) return replies.copyChoice(requestId, index, paste === true)
   })
   ipcMain.handle('assistant:openSettings', event => {
     if (!isFloating(event)) return
@@ -300,6 +307,14 @@ export function registerAssistant({ config, chats, mainWindow, onboardingWindow,
 
   return {
     open, showFloating,
+    connected() {
+      replies.syncContacts(!!floating.win?.isVisible())
+      void inbox.sync()
+    },
+    disconnect() {
+      inbox.stop()
+      replies.reset()
+    },
     restore() {
       replies.setGeneralOnly(false)
       learningTimer ??= setInterval(checkLearning, 15 * 60 * 1000)

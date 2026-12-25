@@ -55,6 +55,7 @@ autoUpdater.disableDifferentialDownload = true  // 禁用差分更新，强制�
 // - 预览版（如 0.26.2）默认走 preview（0.年.当年发布序号）
 // - 开发版（如 26.4.5）默认走 dev（年.月.日）
 // - 用户可在设置页切换稳定/预览/开发，切换后即时生效
+// - 当前设置页入口已隐藏，运行期由 FIXED_UPDATE_TRACK 固定为稳定版；渠道逻辑保留
 // 同时区分 Windows x64 / arm64，避免更新清单互相覆盖。
 const appVersion = app.getVersion()
 const inferUpdateTrackFromVersion = (version: string): 'stable' | 'preview' | 'dev' => {
@@ -339,7 +340,11 @@ const normalizeUpdateTrack = (raw: unknown): 'stable' | 'preview' | 'dev' | null
   return null
 }
 
+// 设置为 null 可恢复按配置/版本推断更新通道的行为
+const FIXED_UPDATE_TRACK: 'stable' | 'preview' | 'dev' | null = 'stable'
+
 const getEffectiveUpdateTrack = (): 'stable' | 'preview' | 'dev' => {
+  if (FIXED_UPDATE_TRACK) return FIXED_UPDATE_TRACK
   const configuredTrack = normalizeUpdateTrack(configService?.get('updateChannel'))
   return configuredTrack || defaultUpdateTrack
 }
@@ -420,7 +425,7 @@ const resetUpdaterProviderCache = () => {
 }
 
 const getUpdaterFeedUrlByTrack = (track: 'stable' | 'preview' | 'dev'): string => {
-  const repoBase = 'https://github.com/hicccc77/WeFlow/releases'
+  const repoBase = 'https://github.com/howello/OcuAI/releases'
   if (track === 'stable') return `${repoBase}/latest/download`
   if (track === 'preview') return `${repoBase}/download/nightly-preview`
   return `${repoBase}/download/nightly-dev`
@@ -2690,6 +2695,7 @@ function registerIpcHandlers() {
   })
 
   ipcMain.handle('wcdb:close', async () => {
+    assistant?.disconnect()
     wcdbService.close()
     return true
   })
@@ -2710,7 +2716,9 @@ function registerIpcHandlers() {
 
   // 聊天相关
   ipcMain.handle('chat:connect', async () => {
-    return chatService.connect()
+    const result = await chatService.connect()
+    if (result.success) assistant?.connected()
+    return result
   })
 
   ipcMain.handle('chat:getSessions', async () => {
@@ -2816,6 +2824,7 @@ function registerIpcHandlers() {
   })
 
   ipcMain.handle('chat:close', async () => {
+    assistant?.disconnect()
     chatService.close()
     return true
   })
@@ -2841,6 +2850,7 @@ function registerIpcHandlers() {
     const warnings: string[] = []
 
     try {
+      assistant?.disconnect()
       wcdbService.close()
       chatService.close()
     } catch (error) {

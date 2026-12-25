@@ -19,7 +19,7 @@ function Home() {
   const instructions = [
     { icon: MousePointerClick, title: '左键选择咨询者', note: '从最近私聊中选择联系人，查看直接解答、了解需求和推进下一步三条建议。' },
     { icon: SlidersHorizontal, title: '右键打开菜单', note: '打开助手、修改设置或隐藏小窗。按住左键拖动可调整位置。' },
-    { icon: ClipboardCheck, title: '核对后复制', note: '点击一条复制整段，自行粘贴到对应的聊天框。助手不会自动发送。' }
+    { icon: ClipboardCheck, title: '核对后使用', note: 'Windows 上点击候选会尝试粘贴到微信当前聊天。请先核对联系人，也可选「仅复制」。始终由你发送。' }
   ]
   return (
     <section className="home-page assistant-panel" aria-label="首页">

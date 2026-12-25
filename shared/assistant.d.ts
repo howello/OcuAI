@@ -1,5 +1,6 @@
 import type { ClinicSettings, ClinicChange, CustomerProfile, ProfileEdit, Person, PriceNotice, LearningSample, LearningStatus, ClinicAccess, PhraseCopy, PhraseResult } from './clinic'
 import type { ImportMode, ImportResult } from './clinic'
+import type { QueueAction, QueueOptions, QueuePerson, QueueView } from './assistantQueue'
 export type AssistantTab = 'profile' | 'phrases' | 'recommend' | 'tags' | 'knowledge' | 'style'
 export type AssistantPoint = { x: number; y: number }
 export type AssistantState = {
@@ -11,6 +12,8 @@ export type AssistantState = {
   useChatHistory: boolean
   autoDraft: boolean
   recentCount: number
+  queueOptions: QueueOptions
+  queue: QueuePerson[]
   accountScope: string
   memoryState: 'idle' | 'updating' | 'saved' | 'failed'
   thinkingFallback: boolean
@@ -27,21 +30,24 @@ export type AssistantTarget = {
   warning?: string
   name: string
   hasMemory: boolean
+  latest?: string
 }
 
 export type AssistantStatus =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'picker'; people: Person[]; limit: number; history: boolean; groupDetected: boolean }
+  | { state: 'picker'; people: Person[]; limit: number; history: boolean; groupDetected: boolean; query: string }
   | { state: 'generating'; target?: AssistantTarget }
   | { state: 'ready'; target: AssistantTarget; requestId: number; choices: string[] }
-  | { state: 'done'; target: AssistantTarget; choice: string }
+  | { state: 'pasting'; target: AssistantTarget }
+  | { state: 'done'; target: AssistantTarget; choice: string; delivery?: 'requested' | 'manual' | 'changed'; pasteHint?: string }
   | { state: 'error'; message: string; target?: AssistantTarget }
 
 export interface FloatingAssistantBridge {
-  showContacts(): Promise<void>
+  showContacts(refresh?: boolean): Promise<void>
+  filterContacts(query: string): void
   generate(key: string): Promise<void>
-  copyChoice(requestId: number, index: number): Promise<void>
+  copyChoice(requestId: number, index: number, paste?: boolean): Promise<void>
   openSettings(): Promise<void>
   cancel(): Promise<void>
   showMenu(): Promise<void>
@@ -49,7 +55,10 @@ export interface FloatingAssistantBridge {
   setFloatingBounds(position: AssistantPoint): void
   onStream(callback: (delta: string) => void): () => void
   onStatus(callback: (status: AssistantStatus) => void): () => void
-  onWaiting(callback: (count: number) => void): () => void
+  getQueue(): Promise<QueueView>
+  onSide(callback: (side: NonNullable<QueueView['side']>) => void): () => void
+  onQueue(callback: (view: QueueView) => void): () => void
+  queueAction(action: QueueAction, key?: string): Promise<void>
 }
 
 export interface AssistantBridge {
@@ -58,6 +67,8 @@ export interface AssistantBridge {
   hideFloating(): Promise<void>
   getState(): Promise<AssistantState>
   setRecentCount(count: number): Promise<AssistantState>
+  setQueueOptions(scope: string, options: QueueOptions): Promise<boolean>
+  attend(scope: string, key: string): Promise<void>
   getClinic(): Promise<ClinicSettings | null>
   changeClinic(scope: string, revision: number, change: ClinicChange): Promise<ClinicSettings | null>
   parseImport(scope: string, mode: ImportMode, text: string): Promise<ImportResult>

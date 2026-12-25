@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     open: () => ipcRenderer.invoke('assistant:open'),
     getState: () => ipcRenderer.invoke('assistant:getState'),
     setRecentCount: count => ipcRenderer.invoke('assistant:setRecentCount', count),
+    setQueueOptions: (scope, options) => ipcRenderer.invoke('assistant:setQueueOptions', scope, options),
+    attend: (scope, key) => ipcRenderer.invoke('assistant:attend', scope, key),
     getClinic: () => ipcRenderer.invoke('assistant:getClinic'),
     parseImport: (scope, mode, text) => ipcRenderer.invoke('assistant:parseImport', scope, mode, text),
     cancelImport: () => ipcRenderer.send('assistant:cancelImport'),
