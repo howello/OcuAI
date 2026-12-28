@@ -321,24 +321,27 @@ jobs:
           # LINUX_TAR_URL="$(build_link "$LINUX_TAR_ASSET")"
           # LINUX_APPIMAGE_URL="$(build_link "$LINUX_APPIMAGE_ASSET")"
 
-          cat > release_notes.md <<EOF
-          ## 更新日志
-          修复了一些已知问题
+          CHANGELOG_SECTION="$(awk -v tag="$TAG" '
+            $0 ~ "^## " tag "([[:space:]]|$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md 2>/dev/null | sed '/./,$!d' || true)"
 
-          ## 下载
-          - Windows x64（Win10+）: [点击下载](${WINDOWS_URL:-$RELEASE_PAGE})
-          - Windows arm64: [点击下载](${WINDOWS_ARM64_URL:-$RELEASE_PAGE})
-          <!-- - macOS（M系列芯片）: [点击下载](\${MAC_URL:-$RELEASE_PAGE}) -->
-          <!-- - Linux (.tar.gz): [点击下载](\${LINUX_TAR_URL:-$RELEASE_PAGE}) -->
-          <!-- - Linux (.AppImage): [点击下载](\${LINUX_APPIMAGE_URL:-$RELEASE_PAGE}) -->
-
-          <!-- ## macOS 安装提示
-          - 如果被系统提示已损坏，你需要在终端执行以下命令去除隔离标记：
-          - \`xattr -dr com.apple.quarantine "/Applications/OcuAI.app"\`
-          - 执行后重新打开 OcuAI。 -->
-
-          > 如果某个平台链接暂时未生成，可进入[完整发布页]($RELEASE_PAGE)查看全部资源
-          EOF
+          {
+            echo "## 更新日志"
+            echo
+            if [ -n "$CHANGELOG_SECTION" ]; then
+              echo "$CHANGELOG_SECTION"
+            else
+              echo "修复了一些已知问题"
+            fi
+            echo
+            echo "## 下载"
+            echo "- Windows x64（Win10+）: [点击下载](${WINDOWS_URL:-$RELEASE_PAGE})"
+            echo "- Windows arm64: [点击下载](${WINDOWS_ARM64_URL:-$RELEASE_PAGE})"
+            echo
+            echo "> 如果某个平台链接暂时未生成，可进入[完整发布页]($RELEASE_PAGE)查看全部资源"
+          } > release_notes.md
 
           retry_cmd 5 3 gh release edit "$TAG" --repo "$REPO" --notes-file release_notes.md
 
