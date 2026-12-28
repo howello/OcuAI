@@ -17,6 +17,7 @@ const assistantFloating: FloatingAssistantBridge = {
   showMenu: () => ipcRenderer.invoke('assistant:showMenu'),
   getFloatingBounds: () => ipcRenderer.invoke('assistant:getFloatingBounds'),
   setFloatingBounds: point => ipcRenderer.send('assistant:setFloatingBounds', point),
+  displayed: (key, id) => ipcRenderer.send('assistant:displayed', key, id),
   onStatus: callback => listen('assistant:status', callback),
   getQueue: () => ipcRenderer.invoke('assistant:getQueue'),
   onSide: callback => listen('assistant:side', callback),

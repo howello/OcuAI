@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ChevronRight, CircleCheck, Clock3, Copy, GripHorizontal, LoaderCircle, Pin, PinOff, RotateCw, Search, Settings2, X } from 'lucide-react'
 import type { AssistantPoint, AssistantStatus } from '../../shared/assistant'
+import { cardLeaveMs, panelIdle } from '../../shared/assistantIdle'
 import { emptyQueue, queueTime, type QueueView } from '../../shared/assistantQueue'
 import { splitReplies, strategies } from '../../shared/clinic'
 import { AssistantMark } from '../components/AssistantMark'
@@ -26,6 +27,7 @@ export default function AssistantFloatingPage() {
   const [now, setNow] = useState(Date.now)
   const drag = useRef<{ start: AssistantPoint; origin: Promise<AssistantPoint> } | null>(null)
   const moved = useRef(false)
+  const idleTimer = useRef<ReturnType<typeof panelIdle> | undefined>(undefined)
   const closing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const current = queue.rows.find(person => person.key === queue.selected)
   const status = queue.detail || main
@@ -39,7 +41,7 @@ export default function AssistantFloatingPage() {
     closing.current = setTimeout(() => {
       closing.current = undefined
       void api.queueAction('close', current.key)
-    }, 3000)
+    }, cardLeaveMs)
   }
   useEffect(() => {
     let dirty = false
@@ -71,6 +73,33 @@ export default function AssistantFloatingPage() {
     return () => { stopClose(); window.removeEventListener('keydown', key) }
   }, [current?.key, current?.pendingAt, pasting])
   const idle = main.state === 'idle'
+  const visibleRequest = status.state === 'ready' && !idle ? status.requestId : undefined
+  useEffect(() => {
+    if (!visibleRequest || !current?.key) return
+    const frame = requestAnimationFrame(() => {
+      if (!document.hidden) api.displayed(current.key, visibleRequest)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [visibleRequest, current?.key])
+  useEffect(() => {
+    if (idle) return
+    const timer = panelIdle(() => { stopClose(); void api.cancel() })
+    idleTimer.current = timer
+    const events = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input'] as const
+    const activity = (event: Event) => { if (event.isTrusted) timer.touch() }
+    for (const name of events) window.addEventListener(name, activity, true)
+    timer.touch()
+    return () => {
+      timer.dispose()
+      idleTimer.current = undefined
+      for (const name of events) window.removeEventListener(name, activity, true)
+    }
+  }, [idle])
+  useEffect(() => { idleTimer.current?.hold('paste', pasting) }, [idle, pasting])
+  useEffect(() => {
+    idleTimer.current?.hold('search', !!search && document.activeElement?.tagName === 'INPUT')
+  }, [search, idle])
+
   useEffect(() => {
     if (idle) return
     setNow(Date.now())
@@ -81,6 +110,7 @@ export default function AssistantFloatingPage() {
   function startDrag(event: PointerEvent<HTMLElement>) {
     if (event.button !== 0 || !event.isPrimary) return
     event.currentTarget.setPointerCapture(event.pointerId)
+    idleTimer.current?.hold('drag', true)
     moved.current = false
     drag.current = { start: { x: event.screenX, y: event.screenY }, origin: api.getFloatingBounds() }
   }
@@ -96,7 +126,7 @@ export default function AssistantFloatingPage() {
   }
 
   const dragEvents = {
-    onPointerDown: startDrag, onPointerMove: move, onLostPointerCapture: () => { drag.current = null }
+    onPointerDown: startDrag, onPointerMove: move, onLostPointerCapture: () => { drag.current = null; idleTimer.current?.hold('drag', false) }
   }
 
   const picker = main.state === 'picker' ? main : undefined
@@ -132,7 +162,13 @@ export default function AssistantFloatingPage() {
         else leave()
       }}
       onPointerLeave={leave}
-      onContextMenu={event => { event.preventDefault(); stopClose(); void api.showMenu() }}>
+      onContextMenu={event => {
+        event.preventDefault()
+        stopClose()
+        const timer = idleTimer.current
+        timer?.hold('menu', true)
+        void api.showMenu().finally(() => timer?.hold('menu', false))
+      }}>
       {idle ? (
         <button className="reply-surface" aria-label="选择咨询者" title={overdue ? overdue + ' 位待发送超时' : '查看接待队列 · 右键打开菜单 · 拖动调整位置'}
           {...dragEvents} onClick={event => { if (!event.detail || !moved.current) openPicker() }}>
@@ -143,7 +179,7 @@ export default function AssistantFloatingPage() {
         <section className="reply-panel reply-rail">
           <header>
             <div className="reply-drag" {...dragEvents}>
-              <AssistantMark size={23}/><strong>睛灵 AI</strong><GripHorizontal size={15} className="reply-grip"/>
+              <AssistantMark size={23}/><strong>睛灵AI</strong><GripHorizontal size={15} className="reply-grip"/>
             </div>
             <button title="助手设置" aria-label="助手设置" disabled={pasting} onClick={() => api.openSettings()}><Settings2 size={16}/></button>
             <button className="reply-dismiss" title="收起小窗" aria-label="收起小窗" onClick={() => api.cancel()}><X size={17}/></button>
@@ -159,6 +195,10 @@ export default function AssistantFloatingPage() {
               </div>
               {tab === 'recent' && <label className="reply-search">
                 <Search size={15}/><input aria-label="搜索私聊" placeholder="搜索全部私聊" value={search} maxLength={80}
+                  onCompositionStart={() => idleTimer.current?.hold('ime', true)}
+                  onCompositionEnd={() => idleTimer.current?.hold('ime', false)}
+                  onFocus={() => idleTimer.current?.hold('search', !!search)}
+                  onBlur={() => { idleTimer.current?.hold('ime', false); idleTimer.current?.hold('search', false) }}
                   onChange={event => { setMode('recent'); setSearch(event.target.value); api.filterContacts(event.target.value) }}/>
               </label>}
               <div className="reply-people" key={tab}>

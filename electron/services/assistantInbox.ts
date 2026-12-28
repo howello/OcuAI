@@ -23,6 +23,10 @@ type Port = {
   account: () => string
   knownPeople?: (owner: string) => Map<string, ChatPerson> | undefined
   automatic: () => boolean
+  autoExpand?: () => boolean
+  incoming?: () => void
+  observed?: (key: string, token: string, event: 'shown' | 'copied' | 'requested', choices?: string[]) => void
+  sent?: (key: string, session: string, page: Message[]) => void
   options: () => QueueOptions
   store: QueueStore
   generate: (job: IncomingDraft, signal: AbortSignal, status: (s: AssistantStatus) => void, delta: (s: string) => void) => Promise<void>
@@ -61,6 +65,8 @@ function inspect(messages: Message[], id: string) {
 export class AssistantInbox {
   private owner = ''
   private auto = false
+  private expand = false
+  private get watching() { return this.auto || this.expand }
   private recoverUnread = false
   private epoch = 0
   private since = 0
@@ -95,16 +101,22 @@ export class AssistantInbox {
   async sync(recover = true) {
     const account = this.port.account()
     const auto = !!account && this.port.automatic()
-    if (this.owner === account && this.auto === auto) return
+    const expand = !!account && !!this.port.autoExpand?.()
+    if (this.owner === account && this.auto === auto) {
+      if (this.expand === expand) return
+      this.expand = expand
+      if (auto) return
+    }
     this.stop()
     if (!account) return
     this.owner = account
     this.auto = auto
+    this.expand = expand
     this.recoverUnread = recover && auto
     this.options = this.port.options()
     this.since = Math.floor(Date.now() / 1000)
-    if (!auto) return
-    if (recover && this.options.restore) {
+    if (!this.watching) return
+    if (auto && recover && this.options.restore) {
       for (const row of this.port.store.load(account)) this.restored.set(row.key, row)
     }
     this.listen()
@@ -122,7 +134,7 @@ export class AssistantInbox {
     ++this.epoch
     ++this.interaction
     this.owner = ''
-    this.auto = false
+    this.auto = this.expand = false
     this.delivery?.abort()
     this.delivery = undefined
     clearTimeout(this.delay)
@@ -183,7 +195,7 @@ export class AssistantInbox {
     this.skipped.delete(key)
     this.abort(entry)
     this.entries.delete(key)
-    if (!this.auto && !this.entries.size) {
+    if (!this.watching && !this.entries.size) {
       clearInterval(this.polling)
       this.polling = undefined
       this.unsubscribe?.()
@@ -252,7 +264,7 @@ export class AssistantInbox {
       key: item.key, name: directory?.get(item.key)?.name || item.person.name, hint: directory?.get(item.key)?.hint ?? item.person.hint,
       since: item.since, pendingAt: item.pendingAt, overdue: item.reminded, pinned: item.pinned, preview: item.preview,
       state: item.pendingAt ? '待发送' : item.changed ? '有补充' : item.status?.state === 'ready' ? '已生成'
-        : item.job ? '生成中' : item.status?.state === 'error' ? '生成失败' : '排队中'
+        : item.job ? '生成中' : item.status?.state === 'error' ? '生成失败' : this.auto ? '排队中' : '待选择'
     }))
     let detail = selected ? selected.status : undefined
     if (selected && (this.delivery || selected.pendingAt)) {
@@ -275,8 +287,8 @@ export class AssistantInbox {
     if (!this.valid()) return
     const capacity = this.options.prefetch
     const ordered = this.ordered().filter(item => !item.pendingAt && item.status?.state !== 'error')
-    const priority = ordered.find(row => row.key === this.selected)
-    const head = ordered.slice(0, capacity)
+    const priority = ordered.find(row => row.key === this.selected && (this.auto || row.manual))
+    const head = this.auto ? ordered.slice(0, capacity) : ordered.filter(row => row.manual && row.job)
     const desired = [...new Set(priority ? [priority, ...head] : head)]
     // 手动选择排队中的客户优先。限制并发，快速切换不能把全部排队客户同时提交模型。
     for (const item of ordered) {
@@ -364,9 +376,14 @@ export class AssistantInbox {
       if (action === 'select') {
         ++this.interaction
         this.selected = key
+        if (!this.auto && !item.status && !item.pendingAt) item.manual = true
       } else if (action === 'pin' && this.options.allowPin && !item.pendingAt) item.pinned = !item.pinned
       else if (key !== this.selected) return
-      else if (action === 'next') this.selected = this.next(key)
+      else if (action === 'next') {
+        this.selected = this.next(key)
+        const target = this.selected && this.entries.get(this.selected)
+        if (target && !this.auto && !target.status) target.manual = true
+      }
       else if (action === 'refresh' && !item.pendingAt) this.start(item)
       else if (action === 'adopt' && item.replacement) {
         item.status = item.replacement
@@ -402,6 +419,13 @@ export class AssistantInbox {
     this.action('select', key)
   }
 
+  displayed(key: string, requestId: number) {
+    const item = this.entries.get(key)
+    if (!this.valid() || key !== this.selected || item?.pendingAt || item?.status?.state !== 'ready' ||
+      item.status.requestId !== requestId) return
+    this.port.observed?.(key, item.token, 'shown', item.status.choices)
+  }
+
   async copyChoice(requestId: number, index: number, paste: boolean) {
     if (!this.valid() || this.auto !== this.port.automatic() || this.delivery || Date.now() < this.blockedUntil) return
     const item = this.selected && this.entries.get(this.selected)
@@ -432,6 +456,7 @@ export class AssistantInbox {
       }
       const choice = ready.choices[index]
       this.port.copy(choice)
+      this.port.observed?.(item.key, item.token, 'copied')
       if (!paste || !options.autoPaste || options.draft === 'copy' || !this.port.paste) {
         this.message('已复制，请在微信中核对后发送。')
         return
@@ -458,12 +483,13 @@ export class AssistantInbox {
       }
       this.abort(item)
       const next = this.next(item.key)
+      this.port.observed?.(item.key, item.token, 'requested')
       item.pendingAt = Date.now()
       item.pinned = false
       item.changed = false
       item.reminded = false
       item.replacement = undefined
-      if (options.autoNext) this.selected = next
+      if (options.autoNext) this.selected = this.auto || (next && this.entries.get(next)?.status) ? next : undefined
       this.blockedUntil = Date.now() + 450
       this.message(item.person.name + ' · 已请求粘贴，请核对并发送。')
     } catch {
@@ -485,14 +511,14 @@ export class AssistantInbox {
     if (previous?.token === turn.token && existing) return false
     if (previous && previous.token !== turn.token && turn.answeredSince(previous.token)) {
       this.remove(key)
-      if (!this.auto || !turn.incoming) return true
+      if (!this.watching || !turn.incoming) return true
       existing = previous = undefined
     }
     if (!turn.incoming && !(turn.media && previous) && (!previous?.manual || previous.token !== turn.token || !previous.pendingAt)) {
       this.remove(key)
       return !!previous
     }
-    if (!previous && !this.auto) return false
+    if (!previous && !this.watching) return false
     if (existing && this.selected === key) this.delivery?.abort()
     const same = previous?.token === turn.token
     const row: Entry = existing ?? { key, person, since: previous?.since ?? turn.first, token: turn.token,
@@ -507,7 +533,7 @@ export class AssistantInbox {
       row.backgroundFailed = false
       row.changed = row.status?.state === 'ready' && (turn.media || !this.auto || this.options.update !== 'auto')
       if (turn.media) row.backgroundFailed = true
-      if (!row.changed) row.status = turn.media ? { state: 'error', message: turn.preview } : this.auto ? undefined :
+      if (!row.changed) row.status = turn.media ? { state: 'error', message: turn.preview } : (this.auto || (this.expand && this.selected !== key)) ? undefined :
         { state: 'error', message: '客户有新消息，请手动重新生成。' }
     }
     row.person = person
@@ -522,14 +548,14 @@ export class AssistantInbox {
     const valid = () => this.valid(epoch)
     if (!valid() || this.auto !== this.port.automatic()) { if (this.owner) void this.sync(); return }
     if (this.scanning) { this.changed(); return }
-    if (!this.auto && !this.entries.size) return
+    if (!this.watching && !this.entries.size) return
     this.scanning = true
-    let dirty = false
+    let dirty = false, notify = false
     try {
       const result = await assistantSessions(this.chats)
       if (!valid() || !result.success || !result.sessions) return
       const tracking = new Set([...this.entries.values()].map(row => row.person.sessionId))
-      const sessions = result.sessions.filter(s => tracking.has(s.username) || this.auto &&
+      const sessions = result.sessions.filter(s => tracking.has(s.username) || this.watching &&
         (this.restored.size > 0 || seconds(s.lastTimestamp) >= this.since || (this.recoverUnread && this.options.restore && s.unreadCount > 0)))
       const byId = new Map(sessions.map(s => [s.username, s]))
       // 会话表按最后一条消息排序。同秒首次来信按本批原始顺序打破平局。
@@ -549,7 +575,7 @@ export class AssistantInbox {
         const token = original?.token
         const saved = this.restored.has(key)
         const unread = this.recoverUnread && this.options.restore && s.unreadCount > 0
-        if (!original && !saved && !unread && (!this.auto || time < this.since)) continue
+        if (!original && !saved && !unread && (!this.watching || time < this.since)) continue
         if (!saved && (this.stamps.get(key) === stamp || (!original && !unread && time <= this.since && !this.stamps.size && !this.initialized))) {
           stamps.set(key, stamp)
           continue
@@ -559,9 +585,11 @@ export class AssistantInbox {
         if (!valid()) return
         if (original !== this.entries.get(key) || token !== original?.token) continue
         if (!page?.success || !page.messages?.some(m => seconds(m.createTime) >= time)) continue
+        if (original && page.messages.some(m => m.isSend === 1)) this.port.sent?.(key, sessionId, page.messages)
         const turn = inspect(page.messages, sessionId)
         stamps.set(key, stamp)
         if (turn && this.receive(person, turn)) {
+          if (this.expand && this.initialized && time >= this.since && turn.incoming && turn.token !== token && !saved) notify = true
           dirty = true
           // 同批来信按对话开头排序后再派发，避免把最后一次连发当成最晚入队。
           if (this.entries.size % 25 === 0) this.port.changed()
@@ -576,6 +604,7 @@ export class AssistantInbox {
       if (this.epoch === epoch) {
         this.scanning = false
         if (dirty && valid()) this.commit()
+        if (notify && valid()) this.port.incoming?.()
       }
     }
   }

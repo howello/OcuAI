@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import type { AssistantPoint, AssistantStatus } from '../../shared/assistant'
 import type { ConfigService } from '../services/config'
 
-import { assistantLayout, bubble as idle, rail } from '../../shared/assistantLayout'
+import { assistantLayout, bubble as idle, draggedAnchor } from '../../shared/assistantLayout'
 
-// 始终保存收起时的位置，展开时向左上延伸。坐标是虚拟桌面的 DIP，可为负数。
+// 球和列表分别记位，初次展开跟随球。坐标是虚拟桌面的 DIP，可为负数。
 function fit(bounds: Rectangle) {
   const { workArea } = screen.getDisplayMatching(bounds)
   return {
@@ -18,6 +18,7 @@ function fit(bounds: Rectangle) {
 export class FloatingWindow {
   win?: BrowserWindow
   private anchor?: AssistantPoint
+  private panel?: AssistantPoint
   private open = false
   private detail = false
   side: 'left' | 'right' | 'below' = 'right'
@@ -28,7 +29,9 @@ export class FloatingWindow {
     private readonly config: ConfigService,
     private readonly onHide: () => void,
     private readonly onShow: () => void,
-    private readonly cancel: () => void
+    private readonly cancel: () => void,
+    private readonly icon?: string,
+    private readonly onReload?: () => void
   ) {}
 
   show() {
@@ -43,9 +46,11 @@ export class FloatingWindow {
       x: this.config.get('assistantFloatingX') ?? area.x + area.width - idle.width - 24,
       y: this.config.get('assistantFloatingY') ?? area.y + area.height - idle.height - 24
     })
+    const x = this.config.get('assistantPanelX'), y = this.config.get('assistantPanelY')
+    if (typeof x === 'number' && typeof y === 'number') this.panel = fit({ x, y, ...idle })
     const win = new BrowserWindow({
       ...this.anchor, ...idle,
-      title: '回复助手', show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+      title: '睛灵AI', icon: this.icon, show: false, frame: false, transparent: true, backgroundColor: '#00000000',
       skipTaskbar: true, alwaysOnTop: true, hasShadow: false, resizable: false, maximizable: false,
       minimizable: false, fullscreenable: false,
       focusable: process.platform !== 'win32',
@@ -58,7 +63,9 @@ export class FloatingWindow {
     win.setAlwaysOnTop(true, 'screen-saver')
     win.on('show', this.onShow)
     win.webContents.on('render-process-gone', () => win.destroy())
-    win.webContents.on('did-start-loading', this.cancel)
+    // 页面加载只取消正在进行的生成或粘贴，不停止接待队列监听。
+    // 页面首次加载发生在 show 之后，停掉 inbox 会让选人链路在无后续 sync 时失效。
+    win.webContents.on('did-start-loading', this.onReload ?? this.cancel)
     win.once('ready-to-show', () => {
       if (this.config.get('assistantFloatingEnabled')) win.showInactive()
     })
@@ -90,8 +97,10 @@ export class FloatingWindow {
   private layout = () => {
     if (!this.win || !this.anchor) return
     this.anchor = fit({ ...this.anchor, ...idle })
-    const area = screen.getDisplayMatching({ ...this.anchor, ...idle }).workArea
-    const { bounds, side } = assistantLayout(this.anchor, area, this.open, this.detail)
+    if (this.panel) this.panel = fit({ ...this.panel, ...idle })
+    const anchor = this.open && this.panel ? this.panel : this.anchor
+    const area = screen.getDisplayMatching({ ...anchor, ...idle }).workArea
+    const { bounds, side } = assistantLayout(anchor, area, this.open, this.detail)
     const flip = this.side !== side
     this.side = side
     this.size = bounds
@@ -113,8 +122,9 @@ export class FloatingWindow {
     // 非整数缩放下 getBounds 会把 72 DIP 向上取整为 73。反复回写会使窗口随拖动变大。
     const { width, height } = this.size
     const bounds = fit({ x: Math.round(x), y: Math.round(y), width, height })
-    const offset = this.side === 'right' && this.detail ? Math.max(0, width - rail.width) : 0
-    this.anchor = { x: bounds.x + width - offset - idle.width, y: bounds.y + height - idle.height }
+    const position = draggedAnchor(bounds, this.side, this.detail)
+    if (this.open) this.panel = position
+    else this.anchor = position
     this.win.setBounds(bounds)
     clearTimeout(this.saveTimer)
     this.saveTimer = setTimeout(() => this.savePosition(), 250)
@@ -126,5 +136,9 @@ export class FloatingWindow {
     this.saveTimer = undefined
     this.config.set('assistantFloatingX', this.anchor.x)
     this.config.set('assistantFloatingY', this.anchor.y)
+    if (this.panel) {
+      this.config.set('assistantPanelX', this.panel.x)
+      this.config.set('assistantPanelY', this.panel.y)
+    }
   }
 }

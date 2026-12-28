@@ -32,7 +32,7 @@ export type QueuePerson = {
   since: number
   pinned: boolean
   preview: string
-  state: '排队中' | '生成中' | '已生成' | '有补充' | '待发送' | '生成失败'
+  state: '待选择' | '排队中' | '生成中' | '已生成' | '有补充' | '待发送' | '生成失败'
   pendingAt?: number
   overdue?: boolean
 }

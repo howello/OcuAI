@@ -45,7 +45,25 @@ internal static partial class AssistantChatPaste
         int left = (int)(228 * scale), top = (int)(7 * scale);
         var lines = ReadRegion(window, pid, left, top, Math.Min((int)(530 * scale),
             b.right - left - (int)(90 * scale)), (int)(60 * scale));
-        return lines.Count == 1 && lines[0].X > left + (int)(9 * scale) && Matches(lines[0].Text, target, true);
+        // 微信 4.x 标题栏左侧常有一个头像/返回图标，OCR 会把它识别成一个短片段。
+        // 只接受恰好一行与目标匹配且位于标题文字区，其他片段必须位于其左侧且是 1-2 字的图标噪声。
+        int hitIndex = -1, matches = 0;
+        for (int i = 0; i < lines.Count; i++) {
+            if (Matches(lines[i].Text, target, true)) { matches++; hitIndex = i; }
+        }
+        bool ok = false;
+        if (matches == 1) {
+            var hit = lines[hitIndex];
+            bool placed = hit.X > left + (int)(9 * scale);
+            bool noiseLeft = true;
+            for (int i = 0; i < lines.Count; i++) {
+                if (i == hitIndex) continue;
+                string label = (lines[i].Text ?? "").Replace(" ", "").Trim();
+                if (label.Length > 2 || lines[i].X >= hit.X) { noiseLeft = false; break; }
+            }
+            ok = placed && noiseLeft;
+        }
+        return ok;
     }
 
     static IntPtr ChooseWindow(IntPtr main, uint pid, string target, bool locate) {
@@ -134,32 +152,33 @@ internal static partial class AssistantChatPaste
         return matches == 1;
     }
 
-    // The custom Qt canvas provides no edit controls. Require an exact placeholder, an I-beam
-    // and a unique contact under the contacts heading. Never send Enter or click a guessed result.
+    // 在左侧会话列表中找出唯一精确匹配目标联系人的一行。多行同名视为不唯一。
+    internal static bool UniqueRow(List<LabelBox> lines, string name, out LabelBox hit) {
+        hit = new LabelBox();
+        int matches = 0;
+        foreach (var line in lines) {
+            if (!Matches(line.Text, name, true)) continue;
+            if (++matches > 1) return false;
+            hit = line;
+        }
+        return matches == 1;
+    }
+
+    // 微信 4.x 的 Qt 画布没有标准搜索框控件。改为 OCR 左侧会话列表，按精确匹配的唯一联系人
+    // 点击对应行打开聊天，再由 Header() 复核标题。找不到或不唯一时停止，不猜首项。
+    // 调用前已经取得 SEARCH/LOOKUP 许可。
     static Result SearchSurface(IntPtr main, uint pid, uint sequence, string name, double scale) {
         if (CheckChatSurface(main, AutomationElement.FromHandle(main), pid) != Result.Ok) return Result.SearchUnavailable;
-        int left = (int)(65 * scale), top = (int)(9 * scale);
-        int width = (int)(216 * scale), height = (int)(54 * scale);
-        var labels = ReadRegion(main, pid, left, top, width, height);
-        if (labels.Count != 1 || !Regex.IsMatch(labels[0].Text.Replace(" ", ""), "^(搜索|Search)$")) return Result.SearchUnavailable;
-        if (!ClickLabel(main, pid, sequence, labels[0], true)) return Result.SearchUnavailable;
-        Thread.Sleep(100);
-        if (!SearchAllowed(main, pid, sequence) || SurfaceFocus(main, pid) == IntPtr.Zero) return Result.Focus;
-        var chars = new List<Input>();
-        foreach (var c in name) {
-            if (Char.IsControl(c)) return Result.Stopped;
-            chars.Add(Input.Character(c, false));
-            chars.Add(Input.Character(c, true));
-        }
-        if (!SearchAllowed(main, pid, sequence) || SendInput((uint)chars.Count, chars.ToArray(),
-            System.Runtime.InteropServices.Marshal.SizeOf(typeof(Input))) != chars.Count) return Result.SearchUnavailable;
-        Thread.Sleep(480);
         if (!SearchAllowed(main, pid, sequence)) return Result.Foreground;
-        var query = ReadRegion(main, pid, left, top, width, height);
-        if (query.Count != 1 || !Matches(query[0].Text, name, true)) return Result.SearchResult;
+        Bounds b;
+        if (!GetClientRect(main, out b)) return Result.SearchUnavailable;
+        int left = (int)(55 * scale), top = (int)(60 * scale);
+        int width = (int)(250 * scale), height = b.bottom - top - (int)(15 * scale);
+        var lines = ReadRegion(main, pid, left, top, width, height);
         LabelBox hit;
-        var lines = ReadRegion(main, pid, left, top + height, (int)(245 * scale), (int)(294 * scale));
-        if (!UniqueContact(lines, name, out hit) || !Permit("RESULT", "OPEN")) return Result.SearchResult;
+        if (!UniqueRow(lines, name, out hit)) return Result.SearchResult;
+        if (!Permit("RESULT", "OPEN")) return Result.Stopped;
+        if (!SearchAllowed(main, pid, sequence)) return Result.Foreground;
         return ClickLabel(main, pid, sequence, hit, false) ? Result.Ok : Result.SearchResult;
     }
 

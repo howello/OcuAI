@@ -3,6 +3,7 @@ import type { AssistantState } from '../../shared/assistant'
 import type { LearningStatus } from '../../shared/clinic'
 import { useAssistantState } from './useAssistantState'
 
+import { AssistantWorkPanel } from './AssistantWorkPanel'
 import { QueueSettings, type ReplyTab } from './QueueSettings'
 
 type Props = { onOpenModel: () => void }
@@ -11,6 +12,9 @@ export function AssistantSettings({ onOpenModel, tab }: Props & { tab: ReplyTab 
   const state = useAssistantState()
   if (!state) return <p role="status">{state === null ? '读取回复助手设置失败，请重新打开设置。' : '正在载入…'}</p>
   if (!state.unlocked) return <p>请先在主窗口解锁。</p>
+  if (tab === 'replyLearning') return <div className="tab-content assistant-settings">
+    <AssistantWorkPanel key={state.accountScope} state={state} mode="settings"/>
+  </div>
   if (tab !== 'replyAssistant') return <QueueSettings key={tab + state.accountScope} tab={tab} state={state} />
   return <AssistantOptions key={state.accountScope} state={state} onOpenModel={onOpenModel} />
 }
@@ -108,6 +112,20 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
           </label>
         </div>
       </div>
+      {state.learning && <div className="form-group">
+        <div className="assistant-setting-line">
+          <label htmlFor="assistant-auto-expand">新消息自动展开接待列表</label>
+          <label className="switch">
+            <input type="checkbox" role="switch" className="switch-input" id="assistant-auto-expand" aria-label="新消息自动展开接待列表"
+              checked={state.autoExpand} disabled={busy} onChange={() => apply(async () => {
+                const updated = await api.changeClinic(state.accountScope, state.learning!.revision, { action: 'autoExpand', enabled: !state.autoExpand })
+                return updated ? '已更新本工作号的来信提醒。' : '设置未保存，请刷新后重试。'
+              })}/>
+            <span className="switch-slider"/>
+          </label>
+        </div>
+        <span className="form-hint">默认开启。解锁、显示小窗并允许聊天历史后，新私聊文字会展开列表。只开启此项不会调用模型。闲置 5 秒后收回悬浮球。</span>
+      </div>}
       {state.learning && <div className="form-group">
         <div className="assistant-setting-line">
           <label htmlFor="assistant-auto-draft">新消息自动拟稿</label>

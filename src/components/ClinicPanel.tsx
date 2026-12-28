@@ -6,18 +6,20 @@ import {
   type ClinicSettings, type ClinicChange, type KnowledgeItem, type Person
 } from '../../shared/clinic'
 import { Customer } from './CustomerProfilePanel'
-import { PhraseLibrary, PhraseRecommendations } from './AssistantPhrases'
+import { knowledgePage, questionProblem, variablePrice } from '../../shared/assistantKnowledge'
+import { KnowledgeQuestions } from './KnowledgeQuestions'
+import { PhraseLibrary } from './AssistantPhrases'
 import { AssistantImportPanel } from './AssistantImportPanel'
 import { containsIdentifier } from '../../shared/assistantPrivacy'
 import './ClinicPanel.scss'
 
 const api = window.electronAPI.assistant
 const newItem = (): KnowledgeItem => ({
-  id: '', title: '', kind: '常见问答', body: '', keywords: '', amount: '', branch: '',
+  id: '', title: '', kind: '常见问答', body: '', keywords: '', amount: '', aliases: '', questions: '',
   approved: false, start: '', end: '', version: 0
 })
 
-type Props = { section: 'knowledge' | 'style' | 'profile' | 'phrases' | 'recommend'; state: AssistantState }
+type Props = { section: 'knowledge' | 'style' | 'profile' | 'phrases'; state: AssistantState }
 type EditorProps = {
   data: ClinicSettings
   busy: boolean
@@ -91,7 +93,6 @@ export function ClinicPanel({ section, state }: Props) {
       {message && <div className="clinic-message" role="status">{message}</div>}
       {section === 'knowledge' || section === 'phrases' ? <Knowledge phrases={section === 'phrases'} data={data} busy={busy} save={save}/> :
         !state.useChatHistory ? <p>请到「设置 → 回复助手 → 基础设置」开启「使用选中私聊和历史摘要」，再查看当前工作账号的资料。</p> :
-          section === 'recommend' ? <PhraseRecommendations data={data} people={people}/> :
           section === 'style' ? <Agent data={data} busy={busy} save={save} people={people}/> :
             <Customer scope={data.scope} people={people} memoryState={state.memoryState}/>}
     </div>
@@ -111,9 +112,11 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
   const readOnly = !canManage && !reference
   const example = draft.example || emptyExample
   const changeExample = (value: Partial<ClinicExample>) => edit({ ...draft, example: { ...example, ...value } })
-  const privateText = (isExample || isPhrase) && [draft.title, draft.keywords, draft.branch, draft.body,
+  const privateText = [draft.title, draft.keywords, draft.body,
     ...(isExample ? Object.values(example) : [])].some(containsIdentifier)
-  const incomplete = privateText || (isExample && (!example.question.trim() || !example.reply.trim()))
+  const inputError = questionProblem(draft) || (draft.kind === '价格' && (variablePrice(draft.title + ' ' + draft.body) || draft.amount && Number(draft.amount) <= 0)
+    ? '价格资料只允许一个明确的固定金额。区间或活动价请改为常见问答。' : '')
+  const incomplete = inputError || privateText || (isExample && (!example.question.trim() || !example.reply.trim()))
   return (
     <form className="clinic-form" onChange={event => {
       if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') return
@@ -133,7 +136,6 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
         </select></label> : <label>分类<select value={draft.kind} disabled={!!reference} onChange={e => edit({ ...draft, kind: e.target.value as KnowledgeItem['kind'] })}>
           {articleKinds.map(k => <option key={k}>{k}</option>)}
         </select></label>}
-        <label>院区<input value={draft.branch} maxLength={60} placeholder="留空表示全院通用" onChange={e => edit({ ...draft, branch: e.target.value })}/></label>
       </div>
       {isExample && <>
         <p>本机各工作号共用，请先手动脱敏并改写，勿粘贴聊天原文。问题和示范回复留在本机，场景、思路、追问、邀约和适用条件可能发给模型。</p>
@@ -144,7 +146,8 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
       <label>{isExample ? '咨询场景' : '标题'}<input aria-label="资料标题" required maxLength={90} value={draft.title}
         placeholder={isExample ? '例如  对方担心检查耽误上班' : '例如  术前检查预约流程'} onChange={e => edit({ ...draft, title: e.target.value })}/></label>
       <label>匹配关键词<input value={draft.keywords} maxLength={180} placeholder="用逗号分隔，如检查、预约、到院" onChange={e => edit({ ...draft, keywords: e.target.value })}/></label>
-      {draft.kind === '价格' && <label>审核金额（元）<input type="number" required min="0" max="9999999.99" step="0.01"
+      {!isPhrase && !isExample && <KnowledgeQuestions item={draft} update={patch => edit({ ...draft, ...patch })}/>}
+      {draft.kind === '价格' && <label>审核金额（元）<input type="number" required min="0.01" max="9999999.99" step="0.01"
         value={draft.amount} onChange={e => edit({ ...draft, amount: e.target.value })}/></label>}
       {isExample && <>
         <label>咨询者问题（脱敏概述）<textarea rows={2} maxLength={300} required value={example.question}
@@ -152,7 +155,7 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
         <label>客服示范回复（脱敏改写）<textarea rows={3} maxLength={600} required value={example.reply}
           placeholder="保留自然口吻和分段，删去身份、个案事实和历史报价" onChange={e => changeExample({ reply: e.target.value })}/></label>
       </>}
-      {isPhrase && <p>请填写可直接复制的脱敏回复，避免写死价格。按关键词匹配问题，指定阶段但留空关键词时按阶段匹配。</p>}
+      {isPhrase && <p>请填写可直接复制的脱敏回复，避免写死价格。可填写咨询阶段和关键词，方便查找。</p>}
       <label>{isExample ? '回复思路' : isPhrase ? '话术正文' : draft.kind === '价格' ? '适用条件和费用范围' : '资料正文'}
         <textarea aria-label="资料正文" value={draft.body} rows={isExample ? 3 : 5} maxLength={3000} required onChange={e => edit({ ...draft, body: e.target.value })}
           placeholder={isExample ? '说明如何回应顾虑、解释流程或确认需求' : '输入院方确认的内容。不要包含个人身份信息。'}/>
@@ -172,6 +175,7 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
       {canManage && <label className="clinic-check"><input type="checkbox" checked={draft.approved} onChange={e => edit({ ...draft, approved: e.target.checked })}/>
         {isExample ? '已手动脱敏并经院方审核，允许参考沟通思路' : '院方已审核，允许用于回复'}（修改后需重新确认）</label>}
       </fieldset>
+      {inputError && !readOnly && <p role="alert">{inputError}</p>}
       {privateText && !readOnly && <p role="alert">检测到疑似个人标识、链接或隐藏标记，请手动改写后再保存。</p>}
       <div className="clinic-actions">
         {draft.id && canManage && <button className="clinic-delete" type="button" disabled={busy} onClick={async () => {
@@ -179,7 +183,7 @@ function KnowledgeEditor({ item, busy, save, close, reference, canManage }: Pick
           else if (await save({ action: 'delete', id: draft.id })) close()
         }}><Trash2 size={15}/>{deleting ? '再次点击确认删除' : '删除资料'}</button>}
         <button type="button" disabled={busy} onClick={close}>{readOnly ? '返回' : '取消'}</button>
-        {!readOnly && <button className="assistant-primary" disabled={busy || incomplete || !draft.title.trim() || !draft.body.trim()} type="submit">
+        {!readOnly && <button className="assistant-primary" disabled={busy || !!incomplete || !draft.title.trim() || !draft.body.trim()} type="submit">
           {!canManage ? '提交案例审核' : isExample && !draft.approved ? '保存案例草稿' : isPhrase ? '保存话术' : '保存资料'}
         </button>}
       </div>
@@ -194,11 +198,23 @@ function Knowledge({ data, busy, save, phrases }: EditorProps & { phrases?: bool
   const [stage, setStage] = useState('')
   const [draft, edit] = useState<KnowledgeItem>()
   const articles = data.knowledge.filter(item => item.kind !== '常用话术')
-  const filtered = articles.filter(item => (!kind || item.kind === kind) &&
-    (!stage || (item.example?.stage || '通用') === stage) &&
-    [item.title, item.keywords, item.branch, item.body, ...Object.values(item.example || {})].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const [stateFilter, setStateFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [size, setSize] = useState(() => {
+    const stored = Number(localStorage.getItem('assistant.knowledge.pageSize'))
+    return [10, 20, 50].includes(stored) ? stored : 20
+  })
+  const result = knowledgePage(articles, { query, kind, stage, status: stateFilter, page, size }, status)
+  useEffect(() => { if (result.page !== page) setPage(result.page) }, [page, result.page])
+  const review = data.review
+  const flags = (item: KnowledgeItem) => [
+    review?.legacy.includes(item.id) && '旧版受限资料，请核对适用范围',
+    review?.duplicates.includes(item.id) && '内容重复',
+    review?.priceConflicts.includes(item.id) && '同名异价'
+  ].filter(Boolean).join(' · ')
+  const flagged = data.access.canManage && review ? data.knowledge.filter(item => !!flags(item)) : []
   const enabled = articles.filter(item => status(item) === '已启用').length
-  const startImport = () => { setQuery(''); setKind(''); setStage(''); setImporting(true) }
+  const startImport = () => { setQuery(''); setKind(''); setStage(''); setStateFilter(''); setPage(1); setImporting(true) }
   if (importing && data.access.canManage) return <AssistantImportPanel mode={phrases ? 'phrases' : 'knowledge'}
     data={data} busy={busy} save={save} close={() => setImporting(false)}/>
   if (draft) return <KnowledgeEditor item={draft} busy={busy} save={save} canManage={data.access.canManage} close={() => edit(undefined)}/>
@@ -213,25 +229,48 @@ function Knowledge({ data, busy, save, phrases }: EditorProps & { phrases?: bool
           example: kind === '优秀案例' ? { ...emptyExample, stage: stage === '通用' ? '' : stage as ClinicExample['stage'] } : undefined
         })}><FilePlus2 size={16}/>新增资料</button></div>}
       </div>
-      <div className="clinic-filter">
-        <label><Search size={16}/><input aria-label="搜索资料" placeholder="搜索标题、关键词或正文" value={query} onChange={e => setQuery(e.target.value)}/></label>
+      {flagged.length > 0 && <details className="clinic-review">
+        <summary>待核对的旧资料与重复项 · {flagged.length} 条</summary>
+        <p>资料现为全院通用。请核实下列内容，尤其是同一项目的不同价格。保存时只更新所编辑的条目。</p>
+        {flagged.map(k => <p key={k.id}>{k.title}{k.amount && ' · ¥' + k.amount} · {flags(k)}</p>)}
+      </details>}
+      <div className="clinic-filter" onChange={() => setPage(1)}>
+        <label><Search size={16}/><input aria-label="搜索资料" placeholder="搜索标题、问法、关键词或正文" value={query} onChange={e => setQuery(e.target.value)}/></label>
         <select aria-label="筛选资料" value={kind} onChange={e => { setKind(e.target.value); setStage('') }}>
           <option value="">所有分类</option>{articleKinds.map(k => <option key={k}>{k}</option>)}
+        </select>
+        <select aria-label="筛选资料状态" value={stateFilter} onChange={e => setStateFilter(e.target.value)}>
+          <option value="">全部状态</option>
+          {['已启用', '草稿', '未生效', '已过期'].map(value => <option key={value}>{value}</option>)}
         </select>
         {kind === '优秀案例' && <select aria-label="筛选案例阶段" value={stage} onChange={e => setStage(e.target.value)}>
           <option value="">全部阶段</option><option value="通用">各阶段通用</option>
           {consultationStages.map(value => <option key={value}>{value}</option>)}
         </select>}
       </div>
-      {!filtered.length && <div className="clinic-empty"><BookOpen size={32}/><h2>{articles.length || !data.access.canManage ? '没有匹配的资料' : '添加第一条院内资料'}</h2>
+      {!result.total && <div className="clinic-empty"><BookOpen size={32}/><h2>{articles.length || !data.access.canManage ? '没有匹配的资料' : '添加第一条院内资料'}</h2>
         <p>可维护问答、价格、术式科普和接待流程。没有匹配的有效价格时，助手不会提供报价。</p></div>}
-      {filtered.map(item => (
+      {result.items.map(item => (
         <button key={item.id} className="clinic-entry" onClick={() => edit(item)}>
-          <div><small>{item.kind}{item.kind === '优秀案例' && ' · ' + (item.example?.stage || '各阶段通用')}　{item.branch || '全院通用'}　·　v{item.version}</small>
+          <div><small>{item.kind}{item.origin && ' · ' + item.origin}{item.topic && ' · ' + item.topic}{item.kind === '优秀案例' && ' · ' + (item.example?.stage || '各阶段通用')}　·　v{item.version}</small>
+            {flags(item) && <small className="knowledge-warning">{flags(item)}</small>}
             <strong>{item.title}{item.amount && '　¥' + item.amount}</strong><p>{item.body}</p></div>
           <span className={status(item) === '已启用' ? 'enabled' : ''}>{status(item)}</span>{data.access.canManage && <PenLine size={15}/>}
         </button>
       ))}
+      <nav className="knowledge-pages" aria-label="知识库分页">
+        <small>共 {result.total} 条</small>
+        <select aria-label="每页条数" value={size} onChange={e => {
+          setSize(Number(e.target.value))
+          setPage(1)
+          localStorage.setItem('assistant.knowledge.pageSize', e.target.value)
+        }}>
+          {[10, 20, 50].map(n => <option key={n} value={n}>每页 {n} 条</option>)}
+        </select>
+        <button disabled={result.page <= 1} onClick={() => setPage(result.page - 1)}>上一页</button>
+        <span aria-live="polite">{result.page} / {result.pages}</span>
+        <button disabled={result.page >= result.pages} onClick={() => setPage(result.page + 1)}>下一页</button>
+      </nav>
     </>
   )
 }

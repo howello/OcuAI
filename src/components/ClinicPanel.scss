@@ -32,6 +32,15 @@
       svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--text-secondary); }
       input { padding-left: 34px; }
     }
+    .knowledge-pages {
+      display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px;
+      margin-top: 18px; font-size: 13px; font-variant-numeric: tabular-nums;
+      small { margin-right: auto; }
+      select { width: auto; padding: 7px 10px; font-size: inherit; }
+      button { color: var(--reply-accent); padding: 7px 10px; border-radius: 7px; background: var(--reply-soft); }
+      button:disabled { color: var(--text-secondary); background: transparent; opacity: .55; }
+    }
+    .knowledge-warning, .clinic-form [role=alert] { color: #ba5c26; }
     .clinic-empty {
       display: grid; place-items: center; gap: 10px; color: var(--text-secondary);
       min-height: 240px; align-content: center; text-align: center; padding: 24px;

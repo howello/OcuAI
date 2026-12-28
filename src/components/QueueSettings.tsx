@@ -6,7 +6,8 @@ export const replyTabs = [
   { id: 'replyAssistant', label: '基础设置' },
   { id: 'replyQueue', label: '接待队列' },
   { id: 'replyGeneration', label: '回复生成' },
-  { id: 'replyWechat', label: '微信操作' }
+  { id: 'replyWechat', label: '微信操作' },
+  { id: 'replyLearning', label: '学习与整理' }
 ] as const
 export type ReplyTab = typeof replyTabs[number]['id']
 

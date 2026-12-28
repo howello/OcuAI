@@ -21,3 +21,9 @@ export function assistantLayout(anchor: AssistantPoint, area: Bounds, open: bool
     bounds: { x: side === 'left' ? x - grow : x, y, width: width + grow, height }
   }
 }
+
+// 以列表右下角为展开锚点，侧卡在右侧时扣除其宽度。
+export function draggedAnchor(bounds: Bounds, side: 'left' | 'right' | 'below', detail: boolean) {
+  const width = side === 'right' && detail ? Math.min(bounds.width, rail.width) : bounds.width
+  return { x: bounds.x + width - bubble.width, y: bounds.y + bounds.height - bubble.height }
+}

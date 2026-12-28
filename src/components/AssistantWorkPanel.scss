@@ -1,0 +1,30 @@
+.assistant-panel .assistant-work, .assistant-settings .assistant-work {
+  --work-color: color-mix(in srgb, var(--primary) 66%, var(--text-primary));
+  --work-tint: color-mix(in srgb, var(--primary) 9%, var(--bg-primary));
+  display: grid; gap: 14px; margin-bottom: 22px; color: var(--text-primary); font-size: 14px;
+  h2, strong { font-weight: 600; margin: 0; }
+  h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin-right: auto; }
+  small, p { color: var(--text-secondary); font-size: 13px; line-height: 1.7; margin: 0; }
+  summary { cursor: pointer; }
+  details .work-group { margin-top: 10px; }
+  .work-group { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--border-color); border-radius: 12px; }
+  .work-line, .work-note, label, button { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .work-line { gap: 10px 16px; }
+  .work-note { padding: 10px 12px; background: var(--work-tint); justify-content: space-between; border-radius: 8px; }
+  input, select, textarea {
+    font: inherit; font-size: 13px; background: var(--bg-primary); color: var(--text-primary);
+    border: 1px solid var(--border-color); border-radius: 7px; padding: 7px 9px; min-width: 0;
+    &:focus-visible { outline: 2px solid var(--primary); }
+  }
+  input[type=number] { width: 75px; }
+  input[type=checkbox] { accent-color: var(--primary); }
+  select { max-width: 215px; }
+  textarea { resize: vertical; line-height: 1.6; }
+  button {
+    font-size: 13px; border: 0; cursor: pointer; padding: 7px 10px; color: var(--work-color);
+    border-radius: 7px; background: var(--work-tint); width: fit-content;
+    &:hover { filter: brightness(.95); }
+    &:disabled { cursor: default; opacity: .55; }
+    &.work-primary, &[aria-pressed=true] { color: var(--bg-primary); background: var(--work-color); }
+  }
+}

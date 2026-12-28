@@ -1,7 +1,7 @@
 import { isStage, type ConsultationStage } from '../../shared/clinic'
 import type { TextMessage } from './assistantContextService'
 
-export const priceQuestion = /多少钱|价格|费用|价位|报价|优惠|折扣|收费|预算|贵不贵|怎么收/
+export const priceQuestion = /多少钱|价格|费用|价位|报价|优惠|折扣|收费|预算|贵不贵|怎么收|花多少|多少元|多少费用|价钱|要多少钱|大概要花/
 
 export const stageGuidance: Record<ConsultationStage, string> = {
   初次咨询: '简短接待，先回应已提出的问题，允许对方自己决定要了解什么。',
@@ -30,8 +30,8 @@ const spokenStage: [RegExp, ConsultationStage][] = [
   [/约时间|预约|到院|周末可以去|约个|挂号/, '预约咨询'],
   [/检查|验光|查眼睛/, '检查安排'],
   [/想做手术|决定做|准备做|打算做|有意向|想摘镜|想去看看/, '意向确认'],
-  [/全飞秒|半飞秒|晶体|术式|激光|icl|术后|手术后/i, '术式咨询'],
-  [/近视|散光|度数|[0-9]度|配镜|戴眼镜/, '了解需求'],
+  [/全飞秒|半飞秒|晶体|术式|激光|icl|术后|手术后|哪种手术|手术方式|手术种类|做哪个|做哪种|手术.{0,8}(区别|对比|怎么选|比较|选哪个)/i, '术式咨询'],
+  [/能不能做|能做吗|适合做吗|近视|散光|度数|[0-9]度|配镜|戴眼镜/, '了解需求'],
   [/^(?:你好|您好|在吗|在不在|请问在吗)[呀哈吗？?！!。～~]*$/, '初次咨询']
 ]
 

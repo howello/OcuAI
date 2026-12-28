@@ -2,6 +2,8 @@ import type { ClinicSettings, ConsultationStage, KnowledgeItem, PriceNotice } fr
 import { comparePosition, type TextMessage } from './assistantContextService'
 import type { MemoryRecord } from './assistantMemory'
 import { AssistantError } from './assistantStreamService'
+import { pricePattern, variablePrice } from '../../shared/assistantKnowledge'
+import { priceMatches, recallContext, selectKnowledge, type RecallProfile } from './assistantRecall'
 import { containsIdentifier } from '../../shared/assistantPrivacy'
 import { assessStage, priceQuestion, stageGuidance, type StageState } from './assistantStage'
 
@@ -19,7 +21,19 @@ function amounts(text: string, checkingReply = false) {
   if (checkingReply || values.length || priceQuestion.test(text) || /^(?:大概|大约|只要|约)?\d{4,7}(?:左右|起)?$/.test(normalized)) {
     values.push(...(rest.match(/(?<!\d)\d{4,7}(?:\.\d+)?(?!\d|度|年)/g) || []))
   }
+  const implied = /(?:价格|价钱|费用|原价|现价|报价|收费|合计|总价|只要|一共)(?:是|为|:)?(\d{1,3}(?:\.\d+)?)(?![\d度天年月日时分])/g
+  for (const match of rest.matchAll(implied)) values.push(match[1])
   return values
+}
+
+function withoutPrices(text: string) {
+  return text.normalize('NFKC')
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+    .replace(/(?:[¥￥]?\d+(?:\.\d+)?\s*(?:千|万|元)?\s*[-—~～到至]\s*[¥￥]?\d+(?:\.\d+)?\s*(?:千|万)?(?:元|块钱?)?)(?![\d度天年日时分])/g,
+      (value, _offset, full) => /元|块|¥|￥|千|万/.test(value) || priceQuestion.test(full) ? '需核实' : value)
+    .replace(money, '需核实')
+    .replace(/(?:价格|报价|活动价|收费|费用|原价|现价|优惠价)\s*[:为是]?\s*\d+(?:\.\d+)?(?![\d度年月日])/g, '价格需核实')
+    .replace(/免费|免单|[零一二三四五六七八九十两\d]+折/g, '需核实')
 }
 
 function amountValue(value: string) {
@@ -78,59 +92,59 @@ export function collectQuotes(messages: TextMessage[], previous: PreviousQuote[]
 
 export function consultationWithRecord(settings: ClinicSettings, messages: TextMessage[], record?: MemoryRecord | null, now = new Date()) {
   return consultation(settings, messages, now, record?.quotes, record ? {
-    previous: record.fields?.stage, locked: record.locked?.includes('stage'), optOut: record.optOut,
+    fields: record.fields, previous: record.fields?.stage, locked: record.locked?.includes('stage'), optOut: record.optOut,
     updates: record.fields?.stage ? messages.filter(m => comparePosition(m, record.through) > 0) : messages
   } : undefined)
 }
 
 export function consultation(settings: ClinicSettings, messages: TextMessage[], now = new Date(), previous?: PreviousQuote[],
-  context?: StageState & { updates: TextMessage[] }) {
+  context?: StageState & { updates: TextMessage[]; fields?: RecallProfile }) {
   const { knowledge, stats, preferences } = settings
   const recent = messages.slice(-20)
-  const incoming = recent.filter(m => m.speaker === '对方').slice(-4)
-  const latest = incoming.at(-1)?.text || ''
+  const contextQuery = recallContext(recent, context?.fields)
+  const incoming = contextQuery.rows
   const question = normalize(incoming.map(m => m.text).join(' '))
   const { stage, locked: stageLocked } = assessStage(context?.updates ?? recent, context)
   const firstReply = settings.byStage[stage]
   const today = day(now)
   const valid = (k: KnowledgeItem) => k.approved && (!k.start || k.start <= today) && (!k.end || k.end >= today)
-  const items = knowledge.filter(k => k.approved && k.kind !== '常用话术').map(k => ({ k, rank: score(k, question) + score(k, normalize(latest)) * 2 }))
-    .sort((a, b) => b.rank - a.rank)
-  const applies = (k: KnowledgeItem) => !k.branch || question.includes(normalize(k.branch))
-  const selected = items.filter(({ k, rank }) => valid(k) && applies(k) && k.kind !== '价格' && k.kind !== '优秀案例' && (rank || k.kind === '医院规范'))
-  const docs = (kind: 'policy' | 'knowledge') => selected.filter(({ k }) =>
-    (k.kind === '医院规范' ? 'policy' : 'knowledge') === kind)
-    .slice(0, kind === 'knowledge' ? 5 : 2).map(({ k }) => ({ title: k.title, branch: k.branch, body: k.body.slice(0, 1000) }))
-  const prices = items.filter(({ k, rank }) => k.kind === '价格' && rank > 0).map(({ k }) => k)
+  const ordinary = knowledge.filter(k => valid(k) && k.kind !== '价格' && k.kind !== '常用话术' && k.kind !== '优秀案例')
+  const selected = selectKnowledge(ordinary, contextQuery)
+  const docs = (policy: boolean) => selected.filter(k => (k.kind === '医院规范') === policy)
+    .map(k => ({ title: withoutPrices(k.title), body: withoutPrices(k.body).slice(0, 1000) }))
+  const prices = knowledge.filter(k => k.kind === '价格' && k.approved && priceMatches(k, contextQuery))
   const active = prices.filter(valid)
-  const applicable = active.filter(applies)
   const quoted = collectQuotes(messages, previous)
-  const item = applicable.length === 1 ? applicable[0] : undefined
-  const asksPrice = priceQuestion.test(question)
+  const item = active.length === 1 ? active[0] : undefined
+  const asksPrice = priceQuestion.test(contextQuery.latest)
   const conflict = item && quoted.filter(q => amountValue(q.amount) !== Number(item.amount)).at(-1)
   const quote = conflict ?? quoted.at(-1)
-  const allowedPrice = asksPrice && item && !conflict
-    ? { title: item.title, amount: item.amount, branch: item.branch, conditions: item.body.slice(0, 500) } : null
+  const ambiguous = new Set(contextQuery.latest.match(/全飞秒|半飞秒|晶体|icl|smart|全激光/g)).size > 1
+  const fixed = item && pricePattern.test(item.amount) && Number(item.amount) > 0 &&
+    !variablePrice(item.title + ' ' + item.body) && !ambiguous &&
+    amounts(item.title + ' ' + item.body).every(value => amountValue(value) === Number(item.amount))
+  const allowedPrice = asksPrice && item && fixed && !conflict
+    ? { title: item.title, amount: item.amount, conditions: item.body.slice(0, 500) } : null
   let price: PriceNotice | undefined
   if ((asksPrice || quote && prices.length) && !allowedPrice && (asksPrice || conflict || !item)) {
-    const current = item || applicable[0] || active[0] || prices[0]
+    const current = active.length ? active : prices
     price = {
-      reason: conflict ? '历史报价与现行资料不一致' : applicable.length > 1 ? '多条报价匹配，请核对项目' :
-        active.length ? '需核实适用院区' : prices.length ? '报价未生效或已过期' : '未找到有效价格',
+      reason: conflict ? '历史报价与现行资料不一致' : active.length > 1 || ambiguous ? '多条报价匹配，请核对项目' :
+        active.length ? '缺少可核实的单一固定价' : prices.length ? '报价未生效或已过期' : '未找到有效价格',
       history: quote ? quote.amount + ' · ' + quote.date : '暂无可核实记录',
-      current: current ? current.title + ' ' + current.amount + ' 元' + (current.branch ? ' · ' + current.branch : '')
-        + (current.end ? ' · 至 ' + current.end : '') : '暂无匹配资料'
+      current: current.map(k => k.title + ' ' + k.amount + ' 元' + (k.end ? ' · 至 ' + k.end : '')).join(' / ') || '暂无匹配资料'
     }
   }
   const warning = /剧痛|疼得厉害|突然看不清|视力骤降|突然失明|越来越模糊|视力突然下降/.test(question)
     ? '可能需要紧急处理，请先联系医护人员并提示及时就医。' : undefined
   const examples = warning || stage === '暂停跟进' || price ? []
-    : examplesFor(knowledge.filter(k => k.kind === '优秀案例' && valid(k) && applies(k)), stage, incoming)
+    : examplesFor(knowledge.filter(k => k.kind === '优秀案例' && valid(k)), stage, incoming)
   return {
     stage, price, warning, stageLocked,
     input: {
-      hospitalPolicy: docs('policy'), knowledge: docs('knowledge'), allowedPrice,
+      hospitalPolicy: docs(true), knowledge: docs(false), allowedPrice,
       style: { tone: preferences.tone, habits: preferences.habits, avoid: preferences.avoid,
+        learned: settings.learnedStyle ? { habits: settings.learnedStyle.habits, stage: settings.learnedStyle.stages[stage] } : undefined,
         preferred: settings.preferred.count ? { ...settings.preferred, unit: '本人主动精选的已发消息特征计数' } : undefined,
         sameStage: firstReply?.count >= 3 ? { ...firstReply, unit: '本阶段首句回应计数，仅参考追问、邀约、安抚和跟进的节奏' } : undefined,
         observed: stats.count ? { ...stats, unit: '个人已发送消息的各项计数，允许参考，禁止透露统计信息' } : undefined },
@@ -146,8 +160,8 @@ export function checkChoices(choices: string[], policy: ReturnType<typeof consul
     if (containsIdentifier(text)) throw new AssistantError('回复中含疑似个人信息或隐藏标记，请核对后重新生成。')
     const compact = normalize(text)
     const quoted = amounts(compact, true)
-    if (quoted.some(value => !allowed || amountValue(value) !== Number(allowed.amount)) ||
-      /[零一二三四五六七八九十两\d]+折/.test(compact) || (/免费/.test(compact) && Number(allowed?.amount) !== 0) ||
+    if (quoted.length > 1 || variablePrice(compact) || quoted.some(value => !allowed || amountValue(value) !== Number(allowed.amount)) ||
+      /活动价|折后|免单|无需付费|不收费|不收钱|起步价/.test(compact) ||
       (!allowed && /¥|￥|人民币/.test(compact))) {
       throw new AssistantError('回复含未核实的价格，已拦截。请核对院内资料后重试。')
     }

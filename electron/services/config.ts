@@ -97,6 +97,8 @@ interface ConfigSchema {
   assistantFloatingEnabled: boolean
   assistantFloatingX?: number
   assistantFloatingY?: number
+  assistantPanelX?: number
+  assistantPanelY?: number
   assistantUseChatHistory: boolean
   assistantRecentCount: number
   assistantQueueOptions: QueueOptions

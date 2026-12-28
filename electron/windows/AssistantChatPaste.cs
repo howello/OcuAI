@@ -49,6 +49,8 @@ internal static partial class AssistantChatPaste
         var windows = new List<IntPtr>();
         EnumWindows((hwnd, state) => {
             if (!ids.Contains(Owner(hwnd)) || GetWindow(hwnd, 4) != IntPtr.Zero) return true; // GW_OWNER
+            // 微信可能同时存在隐藏的多开主窗口，只把可见窗口视为当前主窗口。
+            if (!IsWindowVisible(hwnd)) return true;
             var text = new StringBuilder(128);
             GetClassName(hwnd, text, text.Capacity);
             string cls = text.ToString();

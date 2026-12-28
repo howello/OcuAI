@@ -5,6 +5,8 @@ import {
   type ImportMode, type KnowledgeItem
 } from '../../shared/clinic'
 import { containsIdentifier } from '../../shared/assistantPrivacy'
+import { KnowledgeQuestions } from './KnowledgeQuestions'
+import { questionProblem, variablePrice, pricePattern } from '../../shared/assistantKnowledge'
 import { importFormats, readImportFile } from '../utils/assistantImportFile'
 
 const api = window.electronAPI.assistant
@@ -13,8 +15,10 @@ type Row = { item: KnowledgeItem; selected: boolean }
 function problem(item: KnowledgeItem, seen: Set<string>) {
   if (!item.title.trim() || !item.body.trim()) return '请补全标题和正文'
   if (item.start && item.end && item.end < item.start) return '失效日期早于生效日期'
-  if (item.kind === '价格' && !/^(0|[1-9]\d{0,6})(\.\d{1,2})?$/.test(item.amount)) return '请核对金额'
-  if ([item.title, item.branch, item.keywords, item.body].some(containsIdentifier)) return '请移除个人标识'
+  const questionError = questionProblem(item)
+  if (questionError) return questionError
+  if (item.kind === '价格' && (!pricePattern.test(item.amount) || Number(item.amount) <= 0 || variablePrice(item.title + ' ' + item.body))) return '仅限明确的单一固定金额'
+  if ([item.title, item.keywords, item.body].some(containsIdentifier)) return '请移除个人标识'
   const id = importIdentity(item)
   if (seen.has(id)) return '与已有或勾选的条目重复'
   seen.add(id)
@@ -101,7 +105,7 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
       </div>
     </> : <>
       <div className="clinic-row">
-        <p>已选 {picked.length} / {rows.length} 条，跳过重复 {skipped} 条。展开可编辑，保存后请逐条审核。</p>
+        <p>已选 {picked.length} / {rows.length} 条，跳过重复 {skipped} 条。如需补充问法，请编辑原条目。展开可编辑，保存后请逐条审核。</p>
         <button disabled={busy} onClick={() => setRows(rows.map(r => ({ ...r, selected: picked.length !== rows.length })))}>
           {picked.length === rows.length ? '全不选' : '全选'}</button>
       </div>
@@ -110,7 +114,7 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
           <input type="checkbox" aria-label={'选择第 ' + (i + 1) + ' 条'} checked={selected} disabled={busy}
             onChange={() => setRows(rows.map((r, idx) => idx === i ? { ...r, selected: !selected } : r))}/>
           <details>
-            <summary><strong>{item.title || '未命名'}</strong>　{phrases ? item.stage || '通用' : item.kind}
+            <summary><strong>{i + 1}. {item.title || '未命名'}</strong>　{phrases ? item.stage || '通用' : item.kind}
               {item.amount && ' · ¥' + item.amount}{errors[i] && <em>　{errors[i]}</em>}
               <p>{item.body}</p></summary>
             <fieldset className="clinic-form" disabled={busy}>
@@ -120,9 +124,9 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
                   <option value="">各阶段通用</option>{consultationStages.map(k => <option key={k}>{k}</option>)}</select></label> :
                   <label>分类<select value={item.kind} onChange={e => update(i, { kind: e.target.value as KnowledgeItem['kind'], amount: '' })}>
                     {knowledgeKinds.filter(k => k !== '常用话术' && k !== '优秀案例').map(k => <option key={k}>{k}</option>)}</select></label>}
-                <label>院区<input value={item.branch} maxLength={60} onChange={e => update(i, { branch: e.target.value })}/></label>
               </div>
               <label>关键词<input value={item.keywords} maxLength={180} onChange={e => update(i, { keywords: e.target.value })}/></label>
+              {!phrases && <KnowledgeQuestions item={item} update={patch => update(i, patch)}/>}
               {item.kind === '价格' && <label>金额（元）<input value={item.amount} onChange={e => update(i, { amount: e.target.value })}/></label>}
               <label>正文<textarea value={item.body} rows={4} maxLength={3000} onChange={e => update(i, { body: e.target.value })}/></label>
               <div className="clinic-pair">

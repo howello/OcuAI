@@ -175,7 +175,7 @@ export class AssistantReplyService {
     this.output.status({ state: 'picker', people, limit, history: true, query, groupDetected: !!picker.groupDetected })
   }
 
-  async openContacts(force = false) {
+  async openContacts(force = false, passive = false) {
     const start = performance.now()
     this.active?.abort()
     this.selectedKey = undefined
@@ -195,7 +195,7 @@ export class AssistantReplyService {
       if (!cached) this.output.status({ state: 'loading' })
       // 缓存命中时先把名单交给窗口，再启动识别进程，避免创建子进程拖慢首屏。
       const probe = Promise.resolve().then(() => {
-        if (job.signal.aborted || !this.probe) return []
+        if (passive || job.signal.aborted || !this.probe) return []
         const started = performance.now()
         return this.probe(job.signal).finally(() => assistantTiming('窗口识别', started))
       }).catch(() => [])
@@ -300,7 +300,7 @@ export class AssistantReplyService {
       this.output.status({ state: 'generating', target })
       assistantTiming('准备请求', start)
       const text = await streamReply(model, context, job.signal, delta => {
-        if (current() && !policy.warning && !policy.price) this.output.delta(delta)
+        if (current() && !policy.warning && !policy.price && !policy.input.allowedPrice) this.output.delta(delta)
       })
       if (!current()) throw new AssistantError('账号或设置已更改，请重试。')
       const choices = parseChoices(text)

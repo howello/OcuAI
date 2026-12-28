@@ -1067,7 +1067,13 @@ const getPlatformIconName = (): string => {
 const resolveAppIconPath = (): string => {
   const iconName = getPlatformIconName()
   if (!process.env.VITE_DEV_SERVER_URL) {
-    return join(process.resourcesPath, iconName)
+    const packaged = join(process.resourcesPath, iconName)
+    if (existsSync(packaged)) return packaged
+    // 直接运行构建产物时没有打包后的 resources 图标，退回源码目录。
+    const fallback = process.platform === 'darwin'
+      ? join(__dirname, '../resources/icons/macos/icon.icns')
+      : join(__dirname, `../public/${iconName}`)
+    return existsSync(fallback) ? fallback : packaged
   }
   if (process.platform === 'darwin') {
     return join(__dirname, '../resources/icons/macos/icon.icns')
@@ -1091,6 +1097,7 @@ function createWindow(options: { autoShow?: boolean } = {}) {
   const iconPath = resolveAppIconPath()
 
   const win = new BrowserWindow({
+    title: '睛灵AI',
     width: 1400,
     height: 900,
     minWidth: 1000,
@@ -4635,6 +4642,7 @@ app.whenReady().then(async () => {
   ensureWeChatRequestHeaderInterceptor()
   mainWindow = createWindow({ autoShow: false })
   assistant = registerAssistant({
+    icon: resolveAppIconPath(),
     config: configService, chats: chatService,
     mainWindow: () => mainWindow,
     onboardingWindow: () => onboardingWindow,

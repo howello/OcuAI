@@ -13,12 +13,17 @@ export type KnowledgeItem = {
   title: string
   body: string
   keywords: string
-  branch: string
+  aliases: string
+  questions: string
   start: string
   end: string
   approved: boolean
   amount: string
   version: number
+  origin?: '自动整理' | '会话标记'
+  topic?: string
+  uses?: number
+  generatedAt?: number
   example?: ClinicExample
   stage?: ConsultationStage | ''
 }
@@ -28,14 +33,10 @@ export type ImportResult = { items: KnowledgeItem[]; duplicates: number } | { er
 export const importLimit = 60000
 export const importItemLimit = 300
 export function importIdentity(item: KnowledgeItem) {
-  return JSON.stringify([item.kind, item.kind === '常用话术' ? '' : item.title, item.branch, item.stage || '',
+  return JSON.stringify([item.kind, item.kind === '常用话术' ? '' : item.title, item.stage || '',
     item.start, item.end, item.amount, item.body.replace(/\s+/g, ''), item.example]).normalize('NFKC').replace(/\s+/g, '').toLowerCase()
 }
-export type PhraseChoice = { id: string; version: number; title: string; body: string; reason: string }
-export type PhraseResult = {
-  stage: ConsultationStage; fingerprint: string; choices: PhraseChoice[]; notice?: string
-}
-export type PhraseCopy = { id: string; version: number; revision: number; key?: string; fingerprint?: string }
+export type PhraseCopy = { id: string; version: number; revision: number }
 
 export const defaultSchedule = { enabled: false, expressionDays: 1, strategyDays: 7, rebuildDays: 30 }
 export type LearningSchedule = typeof defaultSchedule
@@ -52,12 +53,14 @@ export type StyleStats = { count: number; chars: number; question: number; forma
 export type StageStats = Pick<StyleStats, 'count' | 'question' | 'invite' | 'reassure' | 'follow'>
 export type ClinicSettings = LearningStatus & {
   access: ClinicAccess
+  learnedStyle?: import('./assistantWork').LearnedStyle
+  review?: { legacy: string[]; duplicates: string[]; priceConflicts: string[] }
   scope: string; knowledge: KnowledgeItem[]; preferences: AgentPreferences
   stats: StyleStats; preferred: StyleStats; byStage: Record<string, StageStats>; sampled: number
 }
 export type ClinicChange =
   | { action: 'import'; mode: ImportMode; items: KnowledgeItem[] }
-  | { action: 'autoDraft'; enabled: boolean }
+  | { action: 'autoDraft' | 'autoExpand'; enabled: boolean }
   | { action: 'save'; item: KnowledgeItem }
   | { action: 'delete'; id: string }
   | { action: 'style'; preferences: AgentPreferences }

@@ -1,5 +1,6 @@
+import { emptyWork, type WorkData } from './assistantWorkData'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   defaultSchedule, importIdentity, importItemLimit, isStage, knowledgeKinds, type AgentPreferences, type ClinicChange, type ClinicSettings,
@@ -7,15 +8,17 @@ import {
 } from '../../shared/clinic'
 import { accountKey, fetchPeople, type AssistantChats, type TextMessage } from './assistantContextService'
 import { aggregate, countStyle, readSampleRows, sentSamples, type Sample } from './assistantLearning'
+import { knowledgeView, questionFields, reviewKnowledge, pricePattern, variablePrice, type StoredKnowledge } from '../../shared/assistantKnowledge'
 import { containsIdentifier } from '../../shared/assistantPrivacy'
 
 export { countStyle } from './assistantLearning'
 
 type Agent = {
+  work?: WorkData
   preferences: AgentPreferences; samples: Record<string, Sample>; learnedAt: number
-  strategyAt?: number; rebuiltAt?: number; schedule?: LearningSchedule; autoDraft?: boolean
+  strategyAt?: number; rebuiltAt?: number; schedule?: LearningSchedule; autoDraft?: boolean; autoExpand?: boolean
 }
-type Data = { revision: number; knowledge: KnowledgeItem[]; agents: Record<string, Agent>; manager?: string }
+type Data = { revision: number; knowledge: StoredKnowledge[]; agents: Record<string, Agent>; manager?: string }
 type Valid = () => boolean
 
 function validateSchedule(value: LearningSchedule): LearningSchedule {
@@ -37,7 +40,7 @@ export function validateKnowledge(item: KnowledgeItem, previous?: KnowledgeItem)
   const amount = item.kind === '价格' ? string(item.amount, 10) : ''
   if (!title || !body || !knowledgeKinds.includes(item.kind) || (start && end && end < start)
     || [start, end].some(date => date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date).toISOString().slice(0, 10) !== date))
-    || (item.kind === '价格' && !/^(0|[1-9]\d{0,6})(\.\d{1,2})?$/.test(amount))) throw new Error('Invalid knowledge')
+    || (item.kind === '价格' && (!pricePattern.test(amount) || Number(amount) <= 0 || variablePrice(title + ' ' + body)))) throw new Error('Invalid knowledge')
   let example: KnowledgeItem['example']
   if (item.kind === '优秀案例') {
     const ref = item.example
@@ -51,12 +54,12 @@ export function validateKnowledge(item: KnowledgeItem, previous?: KnowledgeItem)
   const stage = item.kind === '常用话术' ? item.stage ?? '' : undefined
   if (stage !== undefined && stage !== '' && !isStage(stage)) throw new Error('Invalid stage')
   const result = {
+    ...(previous?.origin ? { origin: previous.origin, topic: previous.topic, uses: previous.uses, generatedAt: previous.generatedAt } : {}),
     example, stage, id: previous?.id || randomUUID(), title, body, kind: item.kind, amount,
-    keywords: string(item.keywords, 180), branch: string(item.branch, 60), start, end,
+    keywords: string(item.keywords, 180), ...questionFields(item), start, end,
     approved: item.approved === true, version: (previous?.version || 0) + 1
   }
-  if ((example || item.kind === '常用话术') &&
-    [title, body, result.branch, result.keywords, ...Object.values(example || {})].some(containsIdentifier)) {
+  if ([title, body, result.keywords, ...Object.values(example || {})].some(containsIdentifier)) {
     throw new Error('Remove identifiers')
   }
   return result
@@ -86,6 +89,11 @@ export class AssistantClinic {
   private commit(data: Data) {
     if (this.blocked) throw new Error('Clinic data unavailable')
     if (this.file) {
+      if (existsSync(this.file) && data.knowledge !== this.data.knowledge &&
+        this.data.knowledge.some(k => 'branch' in k && !data.knowledge.includes(k))) {
+        const backup = this.file + '.before-questions.bak'
+        if (!existsSync(backup)) copyFileSync(this.file, backup, constants.COPYFILE_EXCL)
+      }
       const temp = this.file + '.' + randomUUID() + '.tmp'
       try {
         writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
@@ -116,8 +124,42 @@ export class AssistantClinic {
     return { restricted: !!this.data.manager, canManage: !this.data.manager || this.data.manager === accountKey(account) }
   }
 
+  autoExpandEnabled(account: string) {
+    return !!account && !this.blocked && this.agent(accountKey(account)).autoExpand !== false
+  }
+
   autoDraftEnabled(account: string) {
     return !!account && !this.blocked && this.agent(accountKey(account)).autoDraft === true
+  }
+
+  work(account: string) {
+    if (!account || this.blocked) throw new Error('Missing work account')
+    const agent = this.agent(accountKey(account))
+    return { work: agent.work ?? emptyWork(), samples: agent.samples, excluded: agent.preferences.excluded }
+  }
+
+  // 批处理仅能写入未审核草稿。受限工作号的草稿先留在个人待提交区。
+  saveWork(account: string, work: WorkData, drafts: KnowledgeItem[] = [], submit = false) {
+    if (!account || this.blocked) throw new Error('Missing work account')
+    const scope = accountKey(account)
+    const manage = this.access(account).canManage
+    const current = this.agent(scope)
+    const identities = new Set(this.data.knowledge.map(k => importIdentity(knowledgeView(k))))
+    const knowledge = [...this.data.knowledge]
+    const pending = [...work.pending]
+    for (const raw of drafts) {
+      const item: KnowledgeItem = { ...validateKnowledge({ ...raw, approved: false }),
+        origin: raw.origin === '会话标记' ? '会话标记' : '自动整理', topic: raw.topic, uses: raw.uses, generatedAt: Date.now() }
+      const identity = importIdentity(item)
+      if (identities.has(identity)) continue
+      identities.add(identity)
+      if (manage || submit) knowledge.unshift(item)
+      else if (!pending.some(k => importIdentity(k) === identity)) pending.unshift(item)
+    }
+    const changed = knowledge.length !== this.data.knowledge.length
+    const next = { ...current, work: { ...work, pending } }
+    this.commit({ ...this.data, knowledge: changed ? knowledge : this.data.knowledge,
+      revision: this.data.revision + Number(changed), agents: { ...this.data.agents, [scope]: next } })
   }
 
   snapshot(account: string): ClinicSettings {
@@ -125,8 +167,14 @@ export class AssistantClinic {
     const scope = accountKey(account)
     const { preferences, samples } = this.agent(scope)
     const access = this.access(account)
-    const knowledge = access.canManage ? this.data.knowledge : this.data.knowledge.filter(k => k.approved)
-    return { scope, preferences, knowledge, access, ...this.learningStatus(account), ...aggregate(samples) }
+    const visible = access.canManage ? this.data.knowledge : this.data.knowledge.filter(k => k.approved)
+    return { scope, preferences, learnedStyle: this.agent(scope).work?.style, knowledge: visible.map(knowledgeView), access, ...this.learningStatus(account), ...aggregate(samples) }
+  }
+
+  managementSnapshot(account: string) {
+    const settings = this.snapshot(account)
+    if (settings.access.canManage) settings.review = reviewKnowledge(this.data.knowledge)
+    return settings
   }
 
   stop() {
@@ -223,19 +271,19 @@ export class AssistantClinic {
     let manager = this.data.manager
     const { canManage } = this.access(account)
     switch (change.action) {
+      case 'autoExpand':
       case 'autoDraft':
         if (!account || typeof change.enabled !== 'boolean') return null
-        next.autoDraft = change.enabled
+        next[change.action] = change.enabled
         break
       case 'import': {
         if (!canManage || !['knowledge', 'phrases'].includes(change.mode) || !Array.isArray(change.items)
           || !change.items.length || change.items.length > importItemLimit) return null
-        const seen = new Set(knowledge.map(importIdentity))
+        const seen = new Set(knowledge.map(k => importIdentity(knowledgeView(k))))
         const drafts: KnowledgeItem[] = []
         for (const raw of change.items) {
           if (raw.kind === '优秀案例' || (raw.kind === '常用话术') !== (change.mode === 'phrases')) return null
           const item = validateKnowledge({ ...raw, approved: false })
-          if ([item.title, item.body, item.keywords, item.branch].some(containsIdentifier)) return null
           const identity = importIdentity(item)
           if (seen.has(identity)) return null
           seen.add(identity)
@@ -251,9 +299,9 @@ export class AssistantClinic {
       case 'save': {
         if (!canManage && (change.item.id || change.item.kind !== '优秀案例' || change.item.approved !== false)) return null
         const previous = knowledge.find(item => item.id === change.item.id)
-        if (change.item.id && !previous) return null
-        const item = validateKnowledge(change.item, previous)
-        knowledge = [item, ...knowledge.filter(k => k.id !== item.id)]
+        if (change.item.id && (!previous || change.item.version !== previous.version)) return null
+        const item = validateKnowledge(change.item, previous && knowledgeView(previous))
+        knowledge = previous ? knowledge.map(k => k.id === item.id ? item : k) : [item, ...knowledge]
         break
       }
       case 'delete':
@@ -304,6 +352,16 @@ export class AssistantClinic {
       default: return null
     }
     if (signal.aborted || !valid() || this.data.revision !== revision) return null
+    const latest = this.agent(scope).work
+    if (latest) {
+      next.work = latest
+      if (change.action === 'resetStyle' || change.action === 'feedback' || change.action === 'clearFeedback' ||
+          (change.action === 'style' && JSON.stringify(agent.preferences.excluded) !== JSON.stringify(next.preferences.excluded))) {
+        const preferences = structuredClone(latest.preferences)
+        if (change.action === 'resetStyle') preferences.style.enabled = false
+        next.work = { ...latest, preferences, previous: undefined, style: undefined, parts: [], checked: {}, groups: {} }
+      }
+    }
     this.commit({ revision: revision + 1, knowledge, manager, agents: { ...this.data.agents, [scope]: next } })
     return this.snapshot(account)
   }

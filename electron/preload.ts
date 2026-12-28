@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setRecentCount: count => ipcRenderer.invoke('assistant:setRecentCount', count),
     setQueueOptions: (scope, options) => ipcRenderer.invoke('assistant:setQueueOptions', scope, options),
     attend: (scope, key) => ipcRenderer.invoke('assistant:attend', scope, key),
+    work: (scope, action) => ipcRenderer.invoke('assistant:work', scope, action),
     getClinic: () => ipcRenderer.invoke('assistant:getClinic'),
     parseImport: (scope, mode, text) => ipcRenderer.invoke('assistant:parseImport', scope, mode, text),
     cancelImport: () => ipcRenderer.send('assistant:cancelImport'),
@@ -24,9 +25,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('assistant:importProgress', listener)
     },
     getLearningSamples: (scope, key) => ipcRenderer.invoke('assistant:getLearningSamples', scope, key),
-    recommendPhrases: (scope, key) => ipcRenderer.invoke('assistant:recommendPhrases', scope, key),
     copyPhrase: (scope, request) => ipcRenderer.invoke('assistant:copyPhrase', scope, request),
-    cancelPhrases: () => ipcRenderer.send('assistant:cancelPhrases'),
     changeClinic: (scope, revision, change) => ipcRenderer.invoke('assistant:changeClinic', scope, revision, change),
     getPeople: scope => ipcRenderer.invoke('assistant:getPeople', scope),
     getProfile: (scope, key) => ipcRenderer.invoke('assistant:getProfile', scope, key),
