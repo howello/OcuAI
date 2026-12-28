@@ -325,9 +325,6 @@ jobs:
           ## 更新日志
           修复了一些已知问题
 
-          ## 查看更多日志/获取最新动态
-          [点击加入 Telegram 频道](https://t.me/weflow_cc)
-
           ## 下载
           - Windows x64（Win10+）: [点击下载](${WINDOWS_URL:-$RELEASE_PAGE})
           - Windows arm64: [点击下载](${WINDOWS_ARM64_URL:-$RELEASE_PAGE})
@@ -391,6 +388,5 @@ jobs:
 #
 #           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
 #           commit_username: H3CoF6
-#           commit_email: h3cof6@gmail.com
 #           ssh_keyscan_types: ed25519
 #
