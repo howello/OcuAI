@@ -76,6 +76,31 @@ test('local minute code, calendar ranges and cache isolation', async t=>{
   assert.equal(runs,3)
 })
 
+test('private stats skip sessions without message db and still use the others', async t=>{
+  temporary = temp(t)
+  const start = Math.floor(new Date(2026,11,28).getTime()/1000)
+  const wcdb = mocks['./wcdbService'].wcdbService
+  Object.assign(wcdb,{
+    openMessageCursor: async (sessionId)=>sessionId === 'stale'
+      ? {success:false, error:'创建游标失败: -3（消息数据库未找到）'}
+      : {success:true, cursor:7},
+    fetchMessageBatch: async ()=>({success:true, hasMore:false, rows:[{create_time:start+60, local_type:1, is_send:0}]}),
+    closeMessageCursor: async ()=>({success:true}),
+    getDisplayNames: async ()=>({success:true, map:{}}),
+    getAvatarUrls: async ()=>({success:true, map:{}})
+  })
+  Object.assign(analyticsService,{
+    configService:{getMyWxidCleaned:()=>'demo'},
+    getExcludedUsernamesSet:()=>new Set(),
+    ensureConnected:async()=>({success:true,cleanedWxid:'demo'}),
+    getPrivateSessions:async()=>({usernames:['ok','stale']})
+  })
+  const data = await analyticsService.receptionStats('2026-12-28','2027-01-03',true,valid)
+  assert.equal(data.statistics.totalMessages,1)
+  assert.equal(data.statistics.receivedMessages,1)
+  assert.equal(data.rankings[0].username,'ok')
+})
+
 test('read messages, today sent, keyword matching, failed paste, finish and restart', async t=>{
   const {chats,add}=fixtures()
   add('old',0,'过期',now()-8*86400)

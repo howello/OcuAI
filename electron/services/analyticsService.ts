@@ -174,16 +174,21 @@ class AnalyticsService {
     onRow: (row: Record<string, any>) => void,
     beginTimestamp = 0,
     endTimestamp = 0, valid?: () => boolean
-  ): Promise<void> {
+  ): Promise<boolean> {
     const cursorResult = await wcdbService.openMessageCursor(sessionId, 500, true, beginTimestamp, endTimestamp)
-    if (!cursorResult.success || !cursorResult.cursor) { if (valid) throw new Error('cursor'); return }
+    if (!cursorResult.success || !cursorResult.cursor) {
+      if (valid && !valid()) throw new Error('scope')
+      // 历史会话可能已没有对应消息库（WCDB 返回 -3），跳过该会话继续统计其余私聊。
+      return false
+    }
 
     try {
       let hasMore = true
       let batchCount = 0
       while (hasMore) {
+        if (valid && !valid()) throw new Error('scope')
         const batch = await wcdbService.fetchMessageBatch(cursorResult.cursor)
-        if (!batch.success || !batch.rows || valid && !valid()) { if (valid) throw new Error('batch'); break }
+        if (!batch.success || !batch.rows) break
         for (const row of batch.rows) {
           onRow(row)
         }
@@ -195,6 +200,7 @@ class AnalyticsService {
           await new Promise(resolve => setImmediate(resolve))
         }
       }
+      return true
     } finally {
       await wcdbService.closeMessageCursor(cursorResult.cursor)
     }
@@ -309,10 +315,11 @@ class AnalyticsService {
       idMap: {}
     }
 
+    let openedSessions = 0
     for (const sessionId of sessionIds) {
       if (valid && !valid()) throw new Error('scope')
       const sessionStat = { total: 0, sent: 0, received: 0, lastTime: 0 }
-      await this.iterateSessionMessages(sessionId, (row) => {
+      const opened = await this.iterateSessionMessages(sessionId, (row) => {
         const createTime = this.getRowCreateTime(row)
         if (!createTime) return
         if (beginTimestamp > 0 && createTime < beginTimestamp) return
@@ -358,12 +365,14 @@ class AnalyticsService {
           aggregate.sentDaily[dayKey] = (aggregate.sentDaily[dayKey] || 0) + 1
         }
       }, beginTimestamp, endTimestamp, valid)
+      if (opened) openedSessions++
 
       if (sessionStat.total > 0) {
         aggregate.sessions[sessionId] = sessionStat
       }
     }
 
+    if (valid && sessionIds.length > 0 && openedSessions === 0) throw new Error('cursor')
     return aggregate
   }
 
