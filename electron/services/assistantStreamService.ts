@@ -28,7 +28,7 @@ export class AssistantError extends Error {}
 
 type Purpose = keyof typeof workPrompts | 'reply' | 'summary' | 'knowledge' | 'phrases'
 async function requestStream(url: URL, model: Model, context: string, thinkingOptions: boolean, signal: AbortSignal, purpose: Purpose) {
-  const work = purpose === 'habits' || purpose === 'distill' || purpose === 'topicDraft' ? workPrompts[purpose] : undefined
+  const work = Object.hasOwn(workPrompts, purpose) ? workPrompts[purpose as keyof typeof workPrompts] : undefined
   const importing = purpose === 'knowledge' || purpose === 'phrases'
   const summary = purpose === 'summary'
   const body = JSON.stringify({

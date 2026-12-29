@@ -9,6 +9,8 @@ export type QueueMark = {
   pinned: boolean
   pendingAt?: number
   manual?: boolean
+  ended?: boolean
+  delivery?: 'copy' | 'requested' | 'failed'
 }
 export type QueueStore = {
   load(owner: string): QueueMark[]
@@ -16,9 +18,10 @@ export type QueueStore = {
 }
 
 // 严格白名单。即使传入内存任务，文件也不包含姓名、原始 ID、消息、模型输入和候选。
-function mark({ key, since, token, pinned, pendingAt, manual }: QueueMark): QueueMark {
+function mark({ key, since, token, pinned, pendingAt, manual, ended, delivery }: QueueMark): QueueMark {
   return { key, since, token, pinned: pinned === true,
-    pendingAt: Number.isSafeInteger(pendingAt) && pendingAt! > 0 ? pendingAt : undefined, manual: manual === true }
+    pendingAt: Number.isSafeInteger(pendingAt) && pendingAt! > 0 ? pendingAt : undefined, manual: manual === true,
+    ended: ended === true, delivery: delivery === 'requested' || delivery === 'copy' || delivery === 'failed' ? delivery : undefined }
 }
 
 export function queueStore(dir: string): QueueStore {

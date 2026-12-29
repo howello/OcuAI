@@ -14,6 +14,7 @@ import { maskIdentifiers } from '../../shared/assistantPrivacy'
 type Position = Pick<TextMessage, 'time' | 'seq' | 'id'>
 type TimelineEvent = Omit<ProfileEvent, 'hasSource'> & { position?: Position; fingerprint?: string }
 export type MemoryRecord = {
+  fullHistory?: boolean
   summary: string; through: Position; fields?: SummaryFields; quotes?: PreviousQuote[]
   locked?: ProfileField[]; editedAt?: number
   events?: TimelineEvent[]; nextDone?: boolean; optOut?: boolean
@@ -76,7 +77,7 @@ export function localMemoryStore(root: string, storage: Pick<SafeStorage,
         || ![value.through?.time, value.through?.seq, value.through?.id].every(Number.isFinite)) {
         throw new Error('Invalid memory record')
       }
-      return { through: value.through, summary: value.summary, fields: value.fields, quotes: value.quotes,
+      return { fullHistory: value.fullHistory === true, through: value.through, summary: value.summary, fields: value.fields, quotes: value.quotes,
         locked: value.locked, editedAt: value.editedAt, events: value.events, nextDone: value.nextDone, optOut: value.optOut }
     },
     async write(account, session, record, current) {
@@ -106,35 +107,34 @@ export function localMemoryStore(root: string, storage: Pick<SafeStorage,
 
 export async function collectHistory(chats: AssistantChats, session: string, through: Position | undefined,
   current: () => boolean, now = Math.floor(Date.now() / 1000)) {
-  const oldest = now - 90 * 86400
   const found = new Map<string, TextMessage>()
   let offset = 0
-  while (found.size < 300 && current()) {
+  while (current()) {
     const page = chats.getMessagesByOffsetStable
       ? await chats.getMessagesByOffsetStable(session, offset, 160)
       : await chats.getLatestMessages(session, 500)
     if (!current()) return []
     if (!page.success || !page.messages) throw new Error('Cannot load conversation history')
     let reachedStart = false
-    for (const item of textMessages(page.messages, session)) {
-      if (item.time < oldest || (through && comparePosition(item, through) <= 0)) {
+    for (const item of textMessages(page.messages, session, Infinity)) {
+      if (through && comparePosition(item, through) <= 0) {
         reachedStart = true
         continue
       }
       if (!Number.isFinite(item.time) || item.time > now) continue
       found.set([item.time, item.seq, item.id].join('/'), item)
     }
-    if (page.messages.some(m => m.createTime > 0 && (m.createTime > 1e12 ? m.createTime / 1000 : m.createTime) < oldest)) reachedStart = true
     if (reachedStart || !page.hasMore || !chats.getMessagesByOffsetStable) break
     const next = page.nextOffset ?? offset + page.messages.length
-    if (next <= offset) break
+    if (next <= offset) throw new Error('无法继续读取历史')
     offset = next
   }
-  return [...found.values()].sort(comparePosition).slice(-300)
+  return [...found.values()].sort(comparePosition)
 }
 
 export class AssistantMemory {
   state: AssistantState['memoryState'] = 'idle'
+  progress?: {done:number;total:number}
   private controller = new AbortController()
   private tail = Promise.resolve()
 
@@ -142,6 +142,7 @@ export class AssistantMemory {
 
   private report(state: AssistantState['memoryState']) {
     this.state = state
+    if (state !== 'updating') this.progress = undefined
     this.changed()
   }
 
@@ -160,6 +161,7 @@ export class AssistantMemory {
     this.controller = new AbortController()
     this.tail = Promise.resolve()
     this.state = 'idle'
+    this.progress = undefined
   }
 
   clear(account: string) {
@@ -226,14 +228,15 @@ export class AssistantMemory {
 
   // 后台串行合并。同一联系人被连续点击时，执行到这里再读最新游标，避免重复计费。
   schedule(chats: AssistantChats, account: string, session: string, model: ReturnType<typeof readAssistantModel>,
-    valid: () => boolean) {
-    const { signal } = this.controller
+    valid: () => boolean, manualSignal?: AbortSignal) {
+    const signal = manualSignal ? AbortSignal.any([manualSignal,this.controller.signal]) : this.controller.signal
     const current = () => !signal.aborted && valid()
+    let completed = false
     this.tail = this.tail.then(async () => {
       if (!current()) return
       this.report('updating')
       const previous = await this.store.read(account, session)
-      const messages = await collectHistory(chats, session, previous?.through, current)
+      const messages = await collectHistory(chats, session, previous?.fullHistory ? previous.through : undefined, current)
       let summary = previous?.summary || ''
       let fields = previous?.fields
       let quotes = previous?.quotes
@@ -245,6 +248,8 @@ export class AssistantMemory {
         // 控制单次输入的大小。只将未合并的新消息和上一次摘要交给模型。
         let end = start, size = 0
         while (end < messages.length && size < 12000) size += messages[end++].text.length + 55
+        this.progress = { done:start, total:messages.length }
+        this.changed()
         const batch = messages.slice(start, end)
         const input = JSON.stringify({ previousSummary: summary, previousFields: fields, locked, nextDone, newMessages: forModel(batch) })
         const parsed = parseSummary(await streamReply(model, input, signal, () => {}, 'summary'))
@@ -271,15 +276,16 @@ export class AssistantMemory {
         if (!previous?.summary && start === 0) changes.push({ time, source: 'AI 整理', label: '首次整理档案' })
         events = timeline([...changes.reverse(), ...events])
         quotes = collectQuotes(batch, quotes)
-        await this.store.write(account, session, { summary, fields, quotes, locked, editedAt: previous?.editedAt, events, nextDone, optOut,
+        if (end === messages.length && current()) await this.store.write(account, session, { fullHistory: true, summary, fields, quotes, locked, editedAt: previous?.editedAt, events, nextDone, optOut,
           through: { time, seq, id } }, current)
         start = end
       }
+      completed = !!summary && current()
       if (current()) this.report(summary ? 'saved' : 'idle')
       else if (!signal.aborted) this.report('idle')
     }).catch(() => {
       if (!signal.aborted) this.report('failed')
     })
-    return this.tail
+    return this.tail.then(()=>completed)
   }
 }

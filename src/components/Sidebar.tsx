@@ -96,11 +96,14 @@ const normalizeAccountId = (value?: string | null): string => {
   return suffixMatch ? suffixMatch[1] : trimmed
 }
 
+import { hiddenPages } from '../../shared/advancedMenus'
+
 interface SidebarProps {
+  advanced: boolean
   collapsed: boolean
 }
 
-function Sidebar({ collapsed }: SidebarProps) {
+function Sidebar({ collapsed, advanced }: SidebarProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const [authEnabled, setAuthEnabled] = useState(false)
@@ -344,14 +347,14 @@ function Sidebar({ collapsed }: SidebarProps) {
           </NavLink>
 
           {/* 朋友圈 */}
-          <NavLink
+          {(advanced || !hiddenPages.has('/sns')) && <NavLink
             to="/sns"
             className={`nav-item ${isActive('/sns') ? 'active' : ''}`}
             title={collapsed ? '朋友圈' : undefined}
           >
             <span className="nav-icon"><Aperture size={20} /></span>
             <span className="nav-label">朋友圈</span>
-          </NavLink>
+          </NavLink>}
 
           <NavLink
             to="/insight-inbox"
@@ -363,28 +366,28 @@ function Sidebar({ collapsed }: SidebarProps) {
           </NavLink>
 
           {/* 通讯录 */}
-          <NavLink
+          {(advanced || !hiddenPages.has('/contacts')) && <NavLink
             to="/contacts"
             className={`nav-item ${isActive('/contacts') ? 'active' : ''}`}
             title={collapsed ? '通讯录' : undefined}
           >
             <span className="nav-icon"><UserCircle size={20} /></span>
             <span className="nav-label">通讯录</span>
-          </NavLink>
+          </NavLink>}
 
           {/* 资源浏览 */}
-          <NavLink
+          {(advanced || !hiddenPages.has('/resources')) && <NavLink
             to="/resources"
             className={`nav-item ${isActive('/resources') ? 'active' : ''}`}
             title={collapsed ? '资源浏览' : undefined}
           >
             <span className="nav-icon"><FolderClosed size={20} /></span>
             <span className="nav-label">资源浏览</span>
-          </NavLink>
+          </NavLink>}
 
           {/* 聊天分析 */}
           <NavLink
-            to="/analytics"
+            to="/analytics/group"
             className={`nav-item ${isActive('/analytics') ? 'active' : ''}`}
             title={collapsed ? '聊天分析' : undefined}
           >
@@ -432,14 +435,14 @@ function Sidebar({ collapsed }: SidebarProps) {
 
 
 
-          <NavLink
+          {(advanced || !hiddenPages.has('/backup')) && <NavLink
             to="/backup"
             className={`nav-item ${isActive('/backup') ? 'active' : ''}`}
             title={collapsed ? '数据库备份' : undefined}
           >
             <span className="nav-icon"><ArchiveRestore size={20} /></span>
             <span className="nav-label">数据库备份</span>
-          </NavLink>
+          </NavLink>}
 
           <div className="assistant-nav" role="group" aria-label="回复助手">
             <div className="assistant-nav-label" aria-hidden="true">回复助手</div>

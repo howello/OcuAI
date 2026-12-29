@@ -1694,6 +1694,8 @@ function ChatPage(props: ChatPageProps) {
   const [quoteLayout, setQuoteLayout] = useState<configService.QuoteLayout>('quote-top')
   const [isRefreshingSessions, setIsRefreshingSessions] = useState(false)
   const [foldedView, setFoldedView] = useState(false) // 是否在"折叠的群聊"视图
+  const [chatKind, setChatKind] = useState<'私聊' | '群聊'>('私聊')
+  const categoryMemory = useRef({ 私聊: { id: '', top: 0 }, 群聊: { id: '', top: 0 } })
   const [bizView, setBizView] = useState(false) // 是否在"公众号"视图
   const [selectedBizAccount, setSelectedBizAccount] = useState<BizAccount | null>(null)
   const [hasInitialMessages, setHasInitialMessages] = useState(false)
@@ -3406,6 +3408,8 @@ function ChatPage(props: ChatPageProps) {
     setConnecting(false)
     setHasMoreMessages(true)
     setFoldedView(false)
+    setChatKind('私聊')
+    categoryMemory.current = { 私聊: { id: '', top: 0 }, 群聊: { id: '', top: 0 } }
     setBizView(false)
     setSelectedBizAccount(null)
     setHasMoreLater(false)
@@ -4766,6 +4770,7 @@ function ChatPage(props: ChatPageProps) {
       setInSessionSearchError(null)
     }
 
+    setChatKind(normalizedSessionId.includes('@chatroom') ? '群聊' : '私聊')
     setCurrentSession(normalizedSessionId, { preserveMessages: false })
     setNoMessageTable(false)
 
@@ -6075,45 +6080,13 @@ function ChatPage(props: ChatPageProps) {
       }
     }
 
-    const officialSessions = sessions.filter(s => s.username.startsWith('gh_'))
-
-    // 检查是否有折叠的群聊
-    const foldedGroups = sessions.filter(s => s.isFolded && !s.username.toLowerCase().includes('placeholder_foldgroup'))
-    const hasFoldedGroups = foldedGroups.length > 0
-
-    let visible = sessions.filter(s => {
-      if (s.isFolded && !s.username.toLowerCase().includes('placeholder_foldgroup')) return false
-      if (s.username.startsWith('gh_')) return false
-      return true
+    const foldedGroups = sessions.filter(s => s.isFolded && s.username.includes('@chatroom'))
+    const hasFoldedGroups = chatKind === '群聊' && foldedGroups.length > 0
+    const visible = sessions.filter(s => {
+      if (s.username.toLowerCase().includes('placeholder_foldgroup')) return hasFoldedGroups
+      if (s.username.startsWith('gh_') || s.username === OFFICIAL_ACCOUNTS_VIRTUAL_ID || s.isFolded) return false
+      return s.username.includes('@chatroom') === (chatKind === '群聊')
     })
-
-    const latestOfficial = officialSessions.reduce<ChatSession | null>((latest, current) => {
-      if (!latest) return current
-      const latestTime = getSessionSortTime(latest)
-      const currentTime = getSessionSortTime(current)
-      return currentTime > latestTime ? current : latest
-    }, null)
-    const officialUnreadCount = officialSessions.reduce((sum, s) => sum + (s.unreadCount || 0), 0)
-    const officialLatestTime = latestOfficial ? getSessionSortTime(latestOfficial) : 0
-
-    const bizEntry: ChatSession = {
-      username: OFFICIAL_ACCOUNTS_VIRTUAL_ID,
-      displayName: '公众号',
-      summary: latestOfficial
-        ? `${displayNameOrFallback(latestOfficial.username, latestOfficial.displayName)}: ${latestOfficial.summary || '查看公众号历史消息'}`
-        : '查看公众号历史消息',
-      type: 0,
-      sortTimestamp: officialLatestTime,
-      lastTimestamp: officialLatestTime,
-      lastMsgType: latestOfficial?.lastMsgType || 0,
-      unreadCount: officialUnreadCount,
-      isMuted: false,
-      isFolded: false
-    }
-
-    if (!visible.some(s => s.username === OFFICIAL_ACCOUNTS_VIRTUAL_ID)) {
-      insertSessionByTimeDesc(visible, bizEntry)
-    }
 
     if (hasFoldedGroups && !visible.some(s => s.username.toLowerCase().includes('placeholder_foldgroup'))) {
 
@@ -6167,7 +6140,7 @@ function ChatPage(props: ChatPageProps) {
 
         return { ...s, matchedField }
       })
-  }, [sessions, searchKeyword])
+  }, [sessions, searchKeyword, chatKind])
 
   // 折叠群列表（独立计算，供折叠 panel 使用）
   const foldedSessions = useMemo(() => {
@@ -7858,6 +7831,23 @@ function ChatPage(props: ChatPageProps) {
         ref={sidebarRef}
         style={{ width: sidebarWidth, minWidth: sidebarWidth, maxWidth: sidebarWidth }}
       >
+        <div className="chat-kind" role="group" aria-label="会话类型">
+          {(['私聊','群聊','公众号'] as const).map(kind =>
+            <button type="button" key={kind} aria-pressed={bizView ? kind === '公众号' : kind === chatKind}
+              onClick={() => {
+                if (!bizView && !foldedView) categoryMemory.current[chatKind] = { id: currentSessionId || '', top: sessionListRef.current?.scrollTop || 0 }
+                handleCloseSearch()
+                handleCloseGlobalMsgSearch()
+                setFoldedView(false)
+                setBizView(kind === '公众号')
+                if (kind === '公众号') return
+                setChatKind(kind)
+                const { id, top } = categoryMemory.current[kind]
+                if (id && sessions.some(s => s.username === id)) selectSessionById(id)
+                else if (currentSessionId && currentSessionId.includes('@chatroom') !== (kind === '群聊')) setCurrentSession(null)
+                requestAnimationFrame(() => { if (sessionListRef.current) sessionListRef.current.scrollTop = top })
+              }}>{kind}</button>)}
+        </div>
         <div className={`session-header session-header-viewport ${foldedView || bizView ? 'folded' : ''}`}>
           {/* 普通 header */}
           <div className="session-header-panel main-header">

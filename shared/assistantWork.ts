@@ -1,14 +1,18 @@
-import type { ConsultationStage, KnowledgeItem, LearningSchedule } from './clinic'
+import type { ConsultationStage, KnowledgeItem, LearningChoice, ClinicSettings } from './clinic'
 
-export type WorkKind = 'style' | 'phrases'
+export const workKinds = ['style','phrases','knowledge','topics'] as const
+export type WorkKind = typeof workKinds[number]
+export type Period = 0 | 30 | 60 | 90 | 180
 export type Cadence = { enabled: boolean; time: string; interval: number }
 export type WorkPreferences = {
-  style: Cadence; phrases: Cadence; days: 30 | 90; minimum: number; observe: boolean
+  style: Cadence; phrases: Cadence; knowledge: Cadence; topics: Cadence; days: Period; minimum: number
 }
 export const defaultWork: WorkPreferences = {
   style: { enabled: false, time: '02:00', interval: 1 },
   phrases: { enabled: false, time: '02:30', interval: 1 },
-  days: 30, minimum: 3, observe: false
+  knowledge: { enabled: false, time: '03:00', interval: 1 },
+  topics: { enabled: true, time: '03:30', interval: 1 },
+  days: 30, minimum: 3
 }
 export const habits = [
   '亲切自然', '简洁直接', '礼貌正式', '习惯用您', '使用语气词', '偶尔用表情', '分段短句',
@@ -20,32 +24,27 @@ export type LearnedStyle = {
   time: number; days: number; people: number; count: number; skipped: number
   habits: Habit[]; stages: Partial<Record<ConsultationStage, Habit[]>>
 }
-export type TopicStats = {
-  label: string; rounds: number; people: number; shown: number; accepted: number; other: number
-  edited: number; latest: number; ignored: boolean; sources: string[]; collected?: string[]
-}
-export type DraftKind = '话术' | '建议' | '资料'
+export type Dialogue = { time: number; text: string; speaker: '我'|'对方'; token?: string; choice?: LearningChoice }
+export type MarkedTurn = { id:string; name:string; key:string; label:string; time:number; rows: Dialogue[]; before: Dialogue[]; after: Dialogue[] }
+export type ProcessMode = 'knowledge'|'phrases'|'ignore'|'auto'
 export type WorkAction =
-  | { type: 'read' | 'stop' | 'undo' | 'clear' }
-  | { type: 'settings'; value: WorkPreferences }
-  | { type: 'run'; task: WorkKind; days?: 30 | 90 }
-  | { type: 'topics'; days: 7 | 30 | 90 }
-  | { type: 'label'; sources: string[]; target: string; ignore?: boolean }
-  | { type: 'draft'; label: string; kind: DraftKind }
-  | { type: 'submit'; item: KnowledgeItem; label: string }
-  | { type: 'dismiss'; id: string }
+  | { type:'read'|'stop' }
+  | { type:'settings'; value: WorkPreferences }
+  | { type:'run'; task:WorkKind }
+  | { type:'conversation'; key:string; days: Period }
+  | { type:'sample'; key:string; days: Period; token?:string; choice:LearningChoice|'collect'|'reset'|'exclude'|'include' }
+  | { type:'topics'; days:Period|7; page:number }
+  | { type:'process'; id:string; key:string; mode: ProcessMode; days:Period|7; page:number }
+  | { type:'enrich'; item:KnowledgeItem }
 export type WorkView = {
-  preferences: WorkPreferences; status: string; running: boolean
-  style?: LearnedStyle; previous?: boolean; pending: KnowledgeItem[]
-  last: Partial<Record<WorkKind, number>>; next: Partial<Record<WorkKind, number>>
-  topics: TopicStats[]; period: number; preview?: KnowledgeItem
-  near?: string[]
-  errors: Partial<Record<WorkKind, string>>
-}
-
-export function adoption(t: TopicStats) {
-  const n = t.accepted + t.other
-  return n ? t.accepted / n : undefined
+  preferences: WorkPreferences; status:string; running:boolean; failed?:boolean
+  style?: LearnedStyle; rebuild?: boolean
+  last: Partial<Record<WorkKind,number>>; next: Partial<Record<WorkKind,number>>
+  errors: Partial<Record<WorkKind,string>>
+  profile: Pick<ClinicSettings,'preferences'|'stats'|'byStage'|'preferred'|'revision'>
+  conversation?: Dialogue[]
+  turns?: MarkedTurn[]; total?: number; ruleCount:number
+  enriched?: KnowledgeItem
 }
 
 export function nextDue(setting: Cadence, last: number | undefined, now: number) {
@@ -59,21 +58,15 @@ export function nextDue(setting: Cadence, last: number | undefined, now: number)
 // 本地时钟下最早到期的批处理；应用退出期间不运行，重新打开后补一次欠执行任务。
 export function nextBatchAt(
   work: { preferences: WorkPreferences; last: Partial<Record<WorkKind, number>>; errors: Partial<Record<WorkKind, string>> },
-  learning: { learnedAt: number; strategyAt: number; rebuiltAt: number; schedule: LearningSchedule },
+  ruleCount: number,
   now: number
 ) {
   let next = Infinity
-  for (const key of ['style', 'phrases'] as const) {
+  for (const key of workKinds) {
+    if (key === 'topics' && !ruleCount) continue
     if (work.preferences[key].enabled && !work.errors[key]) {
       next = Math.min(next, nextDue(work.preferences[key], work.last[key], now))
     }
-  }
-  if (learning.learnedAt && learning.schedule.enabled) {
-    const { expressionDays, strategyDays, rebuildDays } = learning.schedule
-    next = Math.min(next,
-      learning.learnedAt + expressionDays * 86400000,
-      learning.strategyAt + strategyDays * 86400000,
-      learning.rebuiltAt + rebuildDays * 86400000)
   }
   return next
 }

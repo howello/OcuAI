@@ -117,23 +117,3 @@ export function selectKnowledge(items: KnowledgeItem[], context: ReturnType<type
   }
   return selected
 }
-
-// 价格需要当前问题明确命中项目。正文、通用问价词、档案和相似度均不能单独放行。
-export function priceMatches(k: KnowledgeItem, context: ReturnType<typeof recallContext>) {
-  const terms = prepare(k)
-  const name = compact(k.title).replace(/(?:手术)?(?:价格表?|费用|报价|收费|价位|多少钱|手术费)$/, '')
-  const target = context.latest
-  const noProject = /^(?:那|这个|大概|一般|请问|需要|大约|要|得|得花|要花)*(?:多少钱|价格|价位|费用|怎么收费|怎么收|收费|多少费用|预算|报价|贵不贵)(?:呢|呀|啊|多少|是多少|吗)*$/.test(target)
-  if (noProject && !context.lastPair) return false
-  const text = noProject ? compact(context.lastPair) : target
-  const project = /全飞秒|半飞秒|晶体|icl|smart|表层激光|全激光|飞秒激光|smile/g
-  const projects = [...new Set(text.match(project) || [])]
-  if (projects.length > 1) return false
-  const named: string[] = name.match(project) || []
-  const unique = [...new Set(projects)]
-  if (named.length && unique.length && !unique.every(p => named.includes(p))) return false
-  const names = [name, ...terms.aliases, ...terms.keywords].filter(t =>
-    informative(t) && !/^(?:要花|需要|大概|一般|双眼|单眼|检查|费用|价钱|价格|手术|激光|优惠|活动|折扣|收费|怎么收|贵不贵|花多少|大概要花多少|多少钱|多少元|手术多少钱)$/.test(t))
-  if (projects.length && !projects.some(p => names.some(n => n.includes(p)))) return false
-  return names.some(term => text.includes(term))
-}

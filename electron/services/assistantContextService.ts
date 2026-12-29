@@ -118,7 +118,7 @@ export function comparePosition(a: Pick<TextMessage, 'time' | 'seq' | 'id'>, b: 
   return a.time - b.time || a.seq - b.seq || a.id - b.id
 }
 
-export function textMessages(messages: Message[], sessionId: string): TextMessage[] {
+export function textMessages(messages: Message[], sessionId: string, limit = 300): TextMessage[] {
   return messages.flatMap<TextMessage>(item => {
     if (item.localType !== 1 || (item.isSend !== 0 && item.isSend !== 1) || !item.parsedContent?.trim()) return []
     if (!Number.isFinite(item.createTime) || item.createTime <= 0) return []
@@ -127,7 +127,7 @@ export function textMessages(messages: Message[], sessionId: string): TextMessag
       time: item.createTime > 1e12 ? Math.floor(item.createTime / 1000) : item.createTime,
       seq: item.sortSeq || 0, id: item.localId || 0,
       speaker: item.isSend === 1 ? '我' : '对方',
-      text: item.parsedContent.trim().slice(0, 300)
+      text: item.parsedContent.trim().slice(0, limit)
     }]
   }).sort(comparePosition)
 }

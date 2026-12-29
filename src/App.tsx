@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Routes, Route, Navigate, useNavigate, useLocation, type Location } from 'react-router-dom'
 import TitleBar from './components/TitleBar'
+import { hiddenPages } from '../shared/advancedMenus'
 import Sidebar from './components/Sidebar'
 import RouteGuard from './components/RouteGuard'
 import HomePage from './pages/HomePage'
@@ -8,7 +9,6 @@ import HomePage from './pages/HomePage'
 import { useAppStore } from './stores/appStore'
 import { themes, useThemeStore, type ThemeId, type ThemeMode } from './stores/themeStore'
 import * as configService from './services/config'
-import * as cloudControl from './services/cloudControl'
 import { Shield } from 'lucide-react'
 import './App.scss'
 
@@ -24,8 +24,6 @@ import { resolveAutomationScopeKey } from './pages/Export/hooks/useAutomation'
 // 显著降低每个渲染进程的 JS 堆占用与启动时间
 const WelcomePage = lazy(() => import('./pages/WelcomePage'))
 const ChatPage = lazy(() => import('./pages/ChatPage'))
-const AnalyticsWelcomePage = lazy(() => import('./pages/AnalyticsWelcomePage'))
-const ChatAnalyticsHubPage = lazy(() => import('./pages/ChatAnalyticsHubPage'))
 const AgreementPage = lazy(() => import('./pages/AgreementPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const MyFootprintPage = lazy(() => import('./pages/MyFootprintPage'))
@@ -40,7 +38,6 @@ const NotificationWindow = lazy(() => import('./pages/NotificationWindow'))
 const AccountManagementPage = lazy(() => import('./pages/AccountManagementPage'))
 const BackupPage = lazy(() => import('./pages/BackupPage'))
 const InsightInboxPage = lazy(() => import('./pages/InsightInboxPage'))
-const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 const GroupAnalyticsPage = lazy(() => import('./pages/GroupAnalyticsPage'))
 const AnnualReportPage = lazy(() => import('./pages/AnnualReportPage'))
 const AnnualReportWindow = lazy(() => import('./pages/AnnualReportWindow'))
@@ -115,20 +112,26 @@ function App() {
   const [agreementChecked, setAgreementChecked] = useState(false)
   const [agreementLoading, setAgreementLoading] = useState(true)
 
-  // 数据收集同意状态
-  const [showAnalyticsConsent, setShowAnalyticsConsent] = useState(false)
-  const [analyticsConsent, setAnalyticsConsent] = useState<boolean | null>(null)
-
   useEffect(() => {
     if (location.pathname !== '/settings') {
       settingsBackgroundRef.current = location
     }
   }, [location])
 
+  const [advancedMenus, setAdvancedMenus] = useState(false)
   const isStandaloneWindow =
     isAgreementWindow || isOnboardingWindow || isVideoPlayerWindow || isChatHistoryWindow ||
     isStandaloneChatWindow || isNotificationWindow || isAnnualReportWindow || isDualReportWindow ||
     location.pathname === '/image-viewer-window'
+
+  useEffect(() => {
+    if (isStandaloneWindow || isLocked) { setAdvancedMenus(false); return }
+    let alive = true
+    const api = window.electronAPI.assistant
+    const unsubscribe = api.onMenusChange(visible => { alive = false; setAdvancedMenus(visible) })
+    void api.advancedMenus().then(value => { if (alive) setAdvancedMenus(value) })
+    return () => { alive = false; unsubscribe() }
+  }, [isStandaloneWindow, isLocked])
 
   useEffect(() => {
     if (isExportRoute && !exportMounted) setExportMounted(true)
@@ -250,18 +253,7 @@ function App() {
     const checkAgreement = async () => {
       try {
         const agreed = await configService.getAgreementAccepted()
-        if (!agreed) {
-          setShowAgreement(true)
-        } else {
-          // 协议已同意，检查数据收集同意状态
-          const consent = await configService.getAnalyticsConsent()
-          const denyCount = await configService.getAnalyticsDenyCount()
-          setAnalyticsConsent(consent)
-          // 如果未设置同意状态且拒绝次数小于2次，显示弹窗
-          if (consent === null && denyCount < 2) {
-            setShowAnalyticsConsent(true)
-          }
-        }
+        if (!agreed) setShowAgreement(true)
       } catch (e) {
         console.error('检查协议状态失败:', e)
       } finally {
@@ -271,47 +263,14 @@ function App() {
     checkAgreement()
   }, [])
 
-  // 初始化数据收集（仅在用户同意后）
-  useEffect(() => {
-    if (analyticsConsent === true) {
-      cloudControl.initCloudControl()
-    }
-  }, [analyticsConsent])
-
-  // 记录页面访问（仅在用户同意后）
-  useEffect(() => {
-    if (analyticsConsent !== true) return
-    const path = location.pathname
-    if (path && path !== '/') {
-      cloudControl.recordPage(path)
-    }
-  }, [location.pathname, analyticsConsent])
-
   const handleAgree = async () => {
     if (!agreementChecked) return
     await configService.setAgreementAccepted(true)
     setShowAgreement(false)
-    // 协议同意后，检查数据收集同意
-    const consent = await configService.getAnalyticsConsent()
-    if (consent === null) {
-      setShowAnalyticsConsent(true)
-    }
   }
 
   const handleDisagree = () => {
     window.electronAPI.window.close()
-  }
-
-  const handleAnalyticsAllow = async () => {
-    await configService.setAnalyticsConsent(true)
-    setAnalyticsConsent(true)
-    setShowAnalyticsConsent(false)
-  }
-
-  const handleAnalyticsDeny = async () => {
-    const denyCount = await configService.getAnalyticsDenyCount()
-    await configService.setAnalyticsDenyCount(denyCount + 1)
-    setShowAnalyticsConsent(false)
   }
 
   // 监听启动时的更新通知
@@ -664,7 +623,7 @@ function App() {
               <p>欢迎使用睛灵AI！在使用本软件前，请仔细阅读以下条款：</p>
               <div className="agreement-text">
                 <h4>1. 数据安全</h4>
-                <p>本软件所有数据处理均在本地完成，不会上传任何聊天记录、个人信息到服务器。你的数据完全由你自己掌控。</p>
+                <p>聊天记录的查看和统计在本机完成。使用 AI 服务时，应用会将所需的对话和资料发送到你配置的模型服务。</p>
 
                 <h4>2. 使用须知</h4>
                 <p>本软件仅供个人学习研究使用，请勿用于任何非法用途。使用本软件解密、查看、分析的数据应为你本人所有或已获得授权。</p>
@@ -673,7 +632,7 @@ function App() {
                 <p>因使用本软件产生的任何直接或间接损失，开发者不承担任何责任。请确保你的使用行为符合当地法律法规。</p>
 
                 <h4>4. 隐私保护</h4>
-                <p>本软件不收集任何用户隐私数据。软件更新检测仅获取版本信息，不涉及任何个人隐私。</p>
+                <p>应用不向原项目上报设备标识或页面访问记录。检查更新、加载在线资源和使用已配置的推送服务会产生网络请求。</p>
               </div>
             </div>
             <div className="agreement-footer">
@@ -688,42 +647,6 @@ function App() {
               <div className="agreement-actions">
                 <button className="btn btn-secondary" onClick={handleDisagree}>不同意</button>
                 <button className="btn btn-primary" onClick={handleAgree} disabled={!agreementChecked}>同意并继续</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 数据收集同意弹窗 */}
-      {showAnalyticsConsent && !agreementLoading && (
-        <div className="agreement-overlay">
-          <div className="agreement-modal">
-            <div className="agreement-header">
-              <Shield size={32} />
-              <h2>使用数据收集说明</h2>
-            </div>
-            <div className="agreement-content">
-              <div className="agreement-text">
-                <p>为了持续改进 睛灵AI 并提供更好的用户体验，我们希望收集一些匿名的使用数据。</p>
-
-                <h4>我们会收集什么？</h4>
-                <p>• 功能使用情况（如哪些功能被使用、使用频率）</p>
-                <p>• 应用性能数据（如加载时间、错误日志）</p>
-                <p>• 设备基本信息（如操作系统版本、应用版本）</p>
-
-                <h4>我们不会收集什么？</h4>
-                <p>• 你的聊天记录内容</p>
-                <p>• 个人身份信息</p>
-                <p>• 联系人信息</p>
-                <p>• 任何可以识别你身份的数据</p>
-                <p>• 一切你担心会涉及隐藏的数据</p>
-
-              </div>
-            </div>
-            <div className="agreement-footer">
-              <div className="agreement-actions">
-                <button className="btn btn-secondary" onClick={handleAnalyticsDeny}>不允许</button>
-                <button className="btn btn-primary" onClick={handleAnalyticsAllow}>允许</button>
               </div>
             </div>
           </div>
@@ -751,7 +674,7 @@ function App() {
       />
 
       <div className="main-layout">
-        <Sidebar collapsed={sidebarCollapsed} />
+        <Sidebar collapsed={sidebarCollapsed} advanced={advancedMenus} />
         <main className="content">
           <RouteGuard>
             {/* Export 模块按需挂载（首次访问或有自动化任务时），挂载后 keepalive 保持任务/调度状态 */}
@@ -764,15 +687,16 @@ function App() {
             )}
 
             <Suspense fallback={null}>
-              <Routes location={routeLocation}>
+              {!advancedMenus && hiddenPages.has(routeLocation.pathname.replace(/\/$/, '').toLowerCase())
+                ? <Navigate to="/home" replace /> : <Routes location={routeLocation}>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/home" element={<HomePage />} />
                 <Route path="/account-management" element={<AccountManagementPage />} />
                 <Route path="/chat" element={<ChatPage />} />
 
-                <Route path="/analytics" element={<ChatAnalyticsHubPage />} />
-                <Route path="/analytics/private" element={<AnalyticsWelcomePage />} />
-                <Route path="/analytics/private/view" element={<AnalyticsPage />} />
+                <Route path="/analytics" element={<Navigate to="/analytics/group" replace />} />
+                <Route path="/analytics/private" element={<Navigate to="/home#private" replace />} />
+                <Route path="/analytics/private/view" element={<Navigate to="/home#private" replace />} />
                 <Route path="/analytics/group" element={<GroupAnalyticsPage />} />
                 <Route path="/analytics/view" element={<RouteStateRedirect to="/analytics/private/view" />} />
                 <Route path="/group-analytics" element={<RouteStateRedirect to="/analytics/group" />} />
@@ -791,14 +715,14 @@ function App() {
                 <Route path="/backup" element={<BackupPage />} />
                 <Route path="/chat-history/:sessionId/:messageId" element={<ChatHistoryPage />} />
                 <Route path="/chat-history-inline/:payloadId" element={<ChatHistoryPage />} />
-              </Routes>
+              </Routes>}
             </Suspense>
           </RouteGuard>
         </main>
       </div>
 
       {isSettingsRoute && (
-        <SettingsPage onClose={handleCloseSettings} />
+        <SettingsPage advanced={advancedMenus} onClose={handleCloseSettings} />
       )}
     </div>
   )

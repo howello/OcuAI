@@ -18,6 +18,7 @@ import {
   Sparkles, Loader2, CheckCircle2, XCircle, MessagesSquare
 } from 'lucide-react'
 import { Avatar } from '../components/Avatar'
+import { AboutSettings } from '../components/AboutSettings'
 import { AssistantSettings } from '../components/AssistantSettings'
 import { replyTabs, type ReplyTab } from '../components/QueueSettings'
 import { displayNameOrFallback } from '../utils/displayName'
@@ -125,11 +126,14 @@ const insightFilterTypeOptions: Array<{ value: InsightSessionFilterTypeValue; la
   { value: 'official', label: '订阅号/服务号' }
 ]
 
+import { hiddenSettings } from '../../shared/advancedMenus'
+
 interface SettingsPageProps {
+  advanced?: boolean
   onClose?: () => void
 }
 
-function SettingsPage({ onClose }: SettingsPageProps = {}) {
+function SettingsPage({ onClose, advanced = false }: SettingsPageProps = {}) {
   const location = useLocation()
   const {
     isDbConnected,
@@ -160,9 +164,14 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
   const effectiveMode = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
   const clearAnalyticsStoreCache = useAnalyticsStore((state) => state.clearCache)
 
-  const initialTab = new URLSearchParams(location.search).get('tab') === 'replyAssistant'
+  const requestedTab = new URLSearchParams(location.search).get('tab') === 'replyAssistant'
     ? 'replyAssistant' : (location.state as { initialTab?: SettingsTab } | null)?.initialTab
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'appearance')
+  const initialTab = requestedTab && (advanced || !hiddenSettings.has(requestedTab)) ? requestedTab : undefined
+  const [selectedTab, setActiveTab] = useState<SettingsTab>(initialTab || 'appearance')
+  const activeTab = !advanced && hiddenSettings.has(selectedTab) ? 'appearance' : selectedTab
+  useEffect(() => {
+    if (activeTab !== selectedTab) setActiveTab(activeTab)
+  }, [activeTab, selectedTab])
   const [aiGroupExpanded, setAiGroupExpanded] = useState(() => isAiTab(activeTab))
   const [replyGroupExpanded, setReplyGroupExpanded] = useState(() => isReplyTab(activeTab))
   const [decryptKey, setDecryptKey] = useState('')
@@ -238,13 +247,6 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
 
   const [wordCloudExcludeWords, setWordCloudExcludeWords] = useState<string[]>([])
   const [excludeWordsInput, setExcludeWordsInput] = useState('')
-
-  // 数据收集同意状态
-  const [analyticsConsent, setAnalyticsConsent] = useState<boolean>(false)
-
-
-
-
 
   const [isLoading, setIsLoadingState] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
@@ -576,8 +578,6 @@ function SettingsPage({ onClose }: SettingsPageProps = {}) {
 
       const savedAutoDownloadHighRes = await configService.getAutoDownloadHighRes()
       const savedAutoDownloadWhitelist = await configService.getAutoDownloadWhitelist()
-      const savedAnalyticsConsent = await configService.getAnalyticsConsent()
-      setAnalyticsConsent(savedAnalyticsConsent ?? false)
       setAutoDownloadHighRes(savedAutoDownloadHighRes)
       setAutoDownloadSelectedIds(new Set(savedAutoDownloadWhitelist))
 
@@ -5178,51 +5178,6 @@ JSON 输出格式：
     </div>
   )
 
-  const renderAboutTab = () => (
-    <div className="tab-content about-tab">
-      <div className="about-card">
-        <div className="about-logo">
-          <img src="./logo.png" alt="睛灵AI" />
-        </div>
-        <h2 className="about-name">睛灵AI（OcuAI）</h2>
-        <p className="about-version">v{appVersion || '...'}</p>
-      </div>
-
-      <div className="about-footer">
-        <p className="about-desc">微信聊天记录分析工具</p>
-        <div className="about-links">
-          <a href="#" onClick={(e) => { e.preventDefault(); window.electronAPI.shell.openExternal('https://weflow.top') }}>原项目官网</a>
-          <span>·</span>
-          <a href="#" onClick={(e) => { e.preventDefault(); window.electronAPI.shell.openExternal('https://github.com/hicccc77/WeFlow') }}>原项目仓库</a>
-          <span>·</span>
-          <a href="#" onClick={(e) => { e.preventDefault(); window.electronAPI.shell.openExternal('https://chatlab.fun') }}>ChatLab</a>
-          <span>·</span>
-          <a href="#" onClick={(e) => { e.preventDefault(); window.electronAPI.window.openAgreementWindow() }}>用户协议</a>
-        </div>
-        <p className="copyright">© 2026 OcuAI. All rights reserved.</p>
-
-        <div className="log-toggle-line" style={{ marginTop: '16px', justifyContent: 'center' }}>
-          <span style={{ fontSize: '13px', opacity: 0.7 }}>匿名数据收集</span>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={analyticsConsent}
-              onChange={async (e) => {
-                const consent = e.target.checked
-                setAnalyticsConsent(consent)
-                await configService.setAnalyticsConsent(consent)
-                showMessage(consent ? '已允许数据收集' : '已拒绝数据收集', true)
-              }}
-            />
-            <span className="switch-slider"></span>
-          </label>
-        </div>
-      </div>
-
-    </div>
-  )
-
   const renderAutoDownloadTab = () => {
     const sortedSessions = [...antiRevokeSessions].sort((a, b) => (b.sortTimestamp || 0) - (a.sortTimestamp || 0))
     const keyword = autoDownloadSearchKeyword.trim().toLowerCase()
@@ -5557,7 +5512,7 @@ JSON 输出格式：
         <div className="settings-layout">
           <div className="settings-tabs" role="tablist" aria-label="设置项">
             {filteredTabs.flatMap((tab) => {
-              const row: React.ReactNode[] = [
+              const row: React.ReactNode[] = !advanced && hiddenSettings.has(tab.id) ? [] : [
                 <button
                   key={tab.id}
                   className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
@@ -5647,7 +5602,7 @@ JSON 输出格式：
             {activeTab === 'updates' && renderUpdatesTab()}
             {activeTab === 'analytics' && renderAnalyticsTab()}
             {activeTab === 'security' && renderSecurityTab()}
-            {activeTab === 'about' && renderAboutTab()}
+            {activeTab === 'about' && <AboutSettings version={appVersion} advanced={advanced} />}
           </div>
         </div>
       </div>
@@ -5711,17 +5666,3 @@ JSON 输出格式：
 }
 
 export default SettingsPage
-
-
-
-
-
-
-
-
-
-
-
-
-
-

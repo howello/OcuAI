@@ -1,5 +1,5 @@
 import type { LearningChoice, LearningSample, StageStats, StyleStats } from '../../shared/clinic'
-import { accountKey, textMessages, type AssistantChats, type TextMessage } from './assistantContextService'
+import { accountKey, type TextMessage } from './assistantContextService'
 import { inferStage } from './assistantStage'
 import { maskIdentifiers } from '../../shared/assistantPrivacy'
 
@@ -17,15 +17,10 @@ const emptyStats = (): StyleStats => ({
 })
 const stageStats = (): StageStats => ({ count: 0, question: 0, invite: 0, reassure: 0, follow: 0 })
 
-export async function readSampleRows(chats: AssistantChats, id: string) {
-  const page = chats.getMessagesByOffsetStable
-    ? await chats.getMessagesByOffsetStable(id, 0, 50)
-    : await chats.getLatestMessages(id, 50)
-  if (!page.success || !page.messages) return null
-  return textMessages(page.messages, id).slice(-50)
-}
-
 // 样本文字只在读取和计算时存在。联系人摘要已包含工作号，标记绑定消息位置和内容。
+export function sampleToken(key:string, row:TextMessage) {
+  return accountKey(JSON.stringify([key, row.time, row.seq, row.id, row.text.trim()]))
+}
 export function sentSamples(key: string, rows: TextMessage[], decisions: Decisions = {}): LearningSample[] {
   const result: LearningSample[] = []
   let pending: TextMessage[] = []
@@ -39,7 +34,7 @@ export function sentSamples(key: string, rows: TextMessage[], decisions: Decisio
     pending = []
     const text = row.text.trim()
     if (!text || /https?:|群发|系统通知|自动回复|撤回了一条|转账给|百分之百|保证恢复|绝对安全|零风险|^我通过了你的朋友验证/.test(text)) continue
-    const token = accountKey(JSON.stringify([key, row.time, row.seq, row.id, text]))
+    const token = sampleToken(key,row)
     const masked = maskIdentifiers(text)
     if (!masked.replaceAll('【信息已隐藏】', '').trim()) continue
     result.push({ token, text: masked, stage, time: row.time, choice: decisions[token] ?? 'auto' })
@@ -66,6 +61,14 @@ function addReply(stats: StyleStats, text: string, firstReply?: StageStats) {
     stats[key]++
     if (firstReply) firstReply[key]++
   }
+}
+
+export function addSample(stats:Sample|undefined, row:LearningSample): Sample {
+  stats ??= emptyStats()
+  stats.byStage ??= {}
+  addReply(stats, row.text, row.stage ? stats.byStage[row.stage] ??= stageStats() : undefined)
+  if (row.choice === 'prefer') addReply(stats.preferred ??= emptyStats(),row.text)
+  return stats
 }
 
 export function countStyle(rows: TextMessage[], key = '', previous?: Sample, updateStage = true): Sample {

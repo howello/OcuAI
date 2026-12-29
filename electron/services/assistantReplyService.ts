@@ -291,17 +291,20 @@ export class AssistantReplyService {
         source: conversation ? 'selected' : 'general', autoKey: automatic?.person.key,
         latest: conversation?.recent.at(-1)?.text,
         name: conversation ? [conversation.name, conversation.hint].filter(Boolean).join(' · ') : '通用回复', hasMemory: !!record,
-        stage: conversation ? policy.stage : undefined, stageLocked: policy.stageLocked, price: policy.price, warning: policy.warning
+        stage: conversation ? policy.stage : undefined, stageLocked: policy.stageLocked, warning: policy.warning
       }
+      const {style,stage,stageGuidance,directive,hospitalPolicy,knowledge,examples} = policy.input
       const context = conversation ? JSON.stringify({
-        ...policy.input, now: new Date().toLocaleString('zh-CN'), historySummary: record?.summary,
-        profile: record?.fields && { ...record.fields, stage: policy.stage }, nextDone: record?.nextDone, locked: record?.locked, recent: forModel(conversation.recent)
+        style,
+        historySummary: record?.summary, profile: record?.fields, nextDone: record?.nextDone, locked: record?.locked,
+        stage, stageGuidance, directive,
+        hospitalPolicy, knowledge, examples,
+        now: new Date().toLocaleString('zh-CN'), recent: forModel(conversation.recent)
       }) : ''
       this.output.status({ state: 'generating', target })
       assistantTiming('准备请求', start)
-      const text = await streamReply(model, context, job.signal, delta => {
-        if (current() && !policy.warning && !policy.price && !policy.input.allowedPrice) this.output.delta(delta)
-      })
+      // 流中可能含金额或隐私信息。先检查完整候选，再发送给渲染端。
+      const text = await streamReply(model, context, job.signal, () => {})
       if (!current()) throw new AssistantError('账号或设置已更改，请重试。')
       const choices = parseChoices(text)
       checkChoices(choices, policy)
@@ -314,9 +317,6 @@ export class AssistantReplyService {
       this.ready = { requestId, choices, account, target, automatic }
       this.output.status({ state: 'ready', requestId, choices, target })
       // 首次生成不等摘要。收起候选不会中断后台更新，账号、锁定或设置变化则会取消。
-      if (conversation) {
-        try { this.clinic.updateSample(account, conversation.key, conversation.messages) } catch { /* 统计写入失败不影响候选 */ }
-      }
       if (!automatic && conversation && record !== null) {
         void this.memory?.schedule(this.chats, account, conversation.sessionId, model, valid)
       }

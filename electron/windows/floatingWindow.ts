@@ -21,6 +21,7 @@ export class FloatingWindow {
   private panel?: AssistantPoint
   private open = false
   private detail = false
+  private matches = false
   side: 'left' | 'right' | 'below' = 'right'
   private size = idle
   private saveTimer?: ReturnType<typeof setTimeout>
@@ -100,7 +101,7 @@ export class FloatingWindow {
     if (this.panel) this.panel = fit({ ...this.panel, ...idle })
     const anchor = this.open && this.panel ? this.panel : this.anchor
     const area = screen.getDisplayMatching({ ...anchor, ...idle }).workArea
-    const { bounds, side } = assistantLayout(anchor, area, this.open, this.detail)
+    const { bounds, side } = assistantLayout(anchor, area, this.open, this.detail, this.matches)
     const flip = this.side !== side
     this.side = side
     this.size = bounds
@@ -108,9 +109,10 @@ export class FloatingWindow {
     if (flip) this.win.webContents.send('assistant:side', side)
   }
 
-  resizeFor(state: AssistantStatus['state'], detail: boolean) {
+  resizeFor(state: AssistantStatus['state'], detail: boolean, matches = false) {
     const open = state !== 'idle'
-    if (open === this.open && this.detail === detail) return
+    if (open === this.open && this.detail === detail && this.matches === matches) return
+    this.matches = matches
     if (process.platform === 'win32' && open !== this.open) this.win?.setFocusable(open)
     this.open = open
     this.detail = detail

@@ -1,28 +1,31 @@
-.home-page .home-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-
-  span {
-    color: var(--text-tertiary);
-    font-size: 15px;
-    letter-spacing: .04em;
+.home-page {
+  padding: 8px 8px 24px; color: var(--text-primary);
+  h1 { font-size:24px; margin:0 0 18px; }
+  .reception, .home-report { background:var(--bg-secondary); border:1px solid var(--border-color); border-radius:16px; padding:18px; margin-bottom:18px; }
+  .report-header { display:flex; align-items:center; flex-wrap:wrap; gap:12px; h2 {margin:0 auto 0 0; font-size:17px;} small {color:var(--text-secondary);} }
+  .home-switch { display:flex; flex-wrap:wrap; background:var(--bg-tertiary); padding:3px; border-radius:10px; gap:3px;
+    button { font-size:13px; padding:7px 12px; border:0; cursor:pointer; background:transparent; color:var(--text-secondary); border-radius:8px;
+      &[aria-pressed=true] { background:var(--bg-primary); color:var(--primary); font-weight:600; }
+    }
   }
-}
-
-.home-page .reception {
-  small { margin-left: 12px; font-size: 13px; font-weight: 400; color: var(--text-secondary); }
-  p { color: var(--text-secondary); font-size: 13px; }
-  button {
-    display: grid; align-items: center; width: 100%; text-align: left;
-    grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr) 60px 72px 16px; gap: 10px;
-    padding: 12px 10px; border: 0; border-bottom: 1px solid var(--border-color);
-    background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer;
-    &:hover { background: color-mix(in srgb, var(--primary) 7%, transparent); }
-    strong, span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    strong { color: var(--text-primary); }
-    em { font-style: normal; color: var(--primary); }
-    em.overdue { color: #bf741f; }
+  .reception-list { max-height: min(40vh,410px); overflow:auto; margin-top:14px; p {color:var(--text-secondary);font-size:13px;} }
+  .today-transcript { flex-basis:100%; padding:8px 14px; background:var(--bg-primary); border-radius:10px; font-size:13px;
+    p { margin:6px 0; display:grid; grid-template-columns:125px minmax(0,1fr); text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-primary); }
+    time { color:var(--text-secondary); }
   }
+  .reception-row { display:flex;flex-wrap:wrap; align-items:center; border-top:1px solid var(--border-color);
+    button { background:transparent;border:0;cursor:pointer;color:var(--text-secondary);font-size:13px;padding:14px 8px; }
+    &:hover {background:color-mix(in srgb,var(--primary) 6%,transparent);}
+    .finish:hover {color:var(--primary);}
+    .attend { display:grid;flex:1;min-width:0;align-items:center;text-align:left;gap:12px;grid-template-columns:minmax(90px,1fr) minmax(100px,3fr) 78px minmax(95px,auto);
+      strong,span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+      .full {white-space:pre-wrap;overflow-wrap:anywhere;}
+      strong {color:var(--text-primary);} em {font-style:normal;color:var(--primary);} em.overdue {color:#bf741f;}
+      @media(max-width:900px){grid-template-columns:1fr 1fr;gap:5px;}
+    }
+  }
+  .home-report .analytics-page-shell, .home-report .page-scroll {min-height:0;height:auto;overflow:visible;}
+  .home-report .loading-container,.home-report .error-container {min-height:160px;}
+  .home-report .report-header small { flex-basis:100%; }
+  .home-report input {color:inherit;background:var(--bg-primary);border:1px solid var(--border-color);padding:6px;border-radius:6px;}
 }

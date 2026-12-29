@@ -1,7 +1,8 @@
 .assistant-panel {
   --reply-accent: color-mix(in srgb, var(--primary) 68%, var(--text-primary));
   --reply-soft: color-mix(in srgb, var(--primary) 10%, var(--bg-primary));
-  max-width: 850px;
+  width: 100%;
+  box-sizing: border-box;
   margin-inline: auto;
   min-height: 100%;
   padding: 8px 8px 24px;

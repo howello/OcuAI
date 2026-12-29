@@ -1,52 +1,12 @@
 import { ConfigService } from './config'
 import { wcdbService } from './wcdbService'
 import { join } from 'path'
-import { readFile, writeFile, rm } from 'fs/promises'
+import { readFile, writeFile, rm, mkdir, rename } from 'fs/promises'
 import { app } from 'electron'
 import { createHash } from 'crypto'
 
-export interface ChatStatistics {
-  totalMessages: number
-  textMessages: number
-  imageMessages: number
-  voiceMessages: number
-  videoMessages: number
-  emojiMessages: number
-  otherMessages: number
-  sentMessages: number
-  receivedMessages: number
-  firstMessageTime: number | null
-  lastMessageTime: number | null
-  activeDays: number
-  messageTypeCounts: Record<number, number>
-}
-
-export interface TimeDistribution {
-  hourlyDistribution: Record<number, number>
-  weekdayDistribution: Record<number, number>
-  monthlyDistribution: Record<string, number>
-}
-
-export interface SelfSentDailyDistribution {
-  unit: 'day'
-  dailyDistribution: Record<string, number>
-  totalMessages: number
-  firstMessageTime: number | null
-  lastMessageTime: number | null
-  beginTimestamp: number
-  endTimestamp: number
-}
-
-export interface ContactRanking {
-  username: string
-  displayName: string
-  avatarUrl?: string
-  wechatId?: string
-  messageCount: number
-  sentCount: number
-  receivedCount: number
-  lastMessageTime: number | null
-}
+import type { ChatStatistics, TimeDistribution, SelfSentDailyDistribution, ContactRanking, ReceptionStats } from '../../shared/receptionStats'
+export type { ChatStatistics, TimeDistribution, SelfSentDailyDistribution, ContactRanking } from '../../shared/receptionStats'
 
 class AnalyticsService {
   private configService: ConfigService
@@ -167,10 +127,11 @@ class AnalyticsService {
 
   private async getPrivateSessions(
     cleanedWxid: string,
-    excludedUsernames?: Set<string>
+    excludedUsernames?: Set<string>, strict = false
   ): Promise<{ usernames: string[]; numericIds: string[] }> {
     const sessionResult = await wcdbService.getSessions()
     if (!sessionResult.success || !sessionResult.sessions) {
+      if (strict) throw new Error('sessions')
       return { usernames: [], numericIds: [] }
     }
     const rows = sessionResult.sessions as Record<string, any>[]
@@ -212,17 +173,17 @@ class AnalyticsService {
     sessionId: string,
     onRow: (row: Record<string, any>) => void,
     beginTimestamp = 0,
-    endTimestamp = 0
+    endTimestamp = 0, valid?: () => boolean
   ): Promise<void> {
     const cursorResult = await wcdbService.openMessageCursor(sessionId, 500, true, beginTimestamp, endTimestamp)
-    if (!cursorResult.success || !cursorResult.cursor) return
+    if (!cursorResult.success || !cursorResult.cursor) { if (valid) throw new Error('cursor'); return }
 
     try {
       let hasMore = true
       let batchCount = 0
       while (hasMore) {
         const batch = await wcdbService.fetchMessageBatch(cursorResult.cursor)
-        if (!batch.success || !batch.rows) break
+        if (!batch.success || !batch.rows || valid && !valid()) { if (valid) throw new Error('batch'); break }
         for (const row of batch.rows) {
           onRow(row)
         }
@@ -329,7 +290,7 @@ class AnalyticsService {
     return `${beginTimestamp}-${endTimestamp}-${normalized.length}-${hash}`
   }
 
-  private async computeAggregateByCursor(sessionIds: string[], beginTimestamp = 0, endTimestamp = 0): Promise<any> {
+  private async computeAggregateByCursor(sessionIds: string[], beginTimestamp = 0, endTimestamp = 0, valid?: () => boolean) {
     const cleanedWxid = this.configService.getMyWxidCleaned() || ''
 
     const aggregate = {
@@ -349,6 +310,7 @@ class AnalyticsService {
     }
 
     for (const sessionId of sessionIds) {
+      if (valid && !valid()) throw new Error('scope')
       const sessionStat = { total: 0, sent: 0, received: 0, lastTime: 0 }
       await this.iterateSessionMessages(sessionId, (row) => {
         const createTime = this.getRowCreateTime(row)
@@ -395,7 +357,7 @@ class AnalyticsService {
         if (isSend) {
           aggregate.sentDaily[dayKey] = (aggregate.sentDaily[dayKey] || 0) + 1
         }
-      }, beginTimestamp, endTimestamp)
+      }, beginTimestamp, endTimestamp, valid)
 
       if (sessionStat.total > 0) {
         aggregate.sessions[sessionId] = sessionStat
@@ -624,6 +586,61 @@ class AnalyticsService {
     }
   }
 
+  private reports = new Map<string, Promise<ReceptionStats>>()
+  private statsDir() { return join(app.getPath('userData'), 'private-statistics') }
+  async receptionStats(from: string, to: string, force: boolean, valid: () => boolean) {
+    const first = new Date(from + 'T00:00:00'), last = new Date(to + 'T00:00:00')
+    if (![from, to].every(v => /^\d{4}-\d\d-\d\d$/.test(v)) || !valid() ||
+      this.formatDayKey(+first/1000) !== from || this.formatDayKey(+last/1000) !== to || first > last) throw new Error('dates')
+    last.setDate(last.getDate()+1)
+    const start = +first/1000, end = +last/1000 - 1
+    const owner = this.configService.getMyWxidCleaned()
+    if (!owner) throw new Error('account')
+    const excluded = this.getExcludedUsernamesSet()
+    const key = createHash('sha256').update(JSON.stringify([1,owner,start,end,[...excluded].sort()])).digest('hex')
+    const file = join(this.statsDir(), key+'.json')
+    if (!force) {
+      try {
+        const cached = JSON.parse(await readFile(file, 'utf8'))
+        if (cached.updated && cached.statistics && cached.rankings && cached.timeDistribution && cached.selfSentDailyDistribution) return cached as ReceptionStats
+      } catch { /* 首次或损坏的快照重建 */ }
+    }
+    const running = this.reports.get(key)
+    if (running) return running
+    const calculate = async (): Promise<ReceptionStats> => {
+      const conn = await this.ensureConnected()
+      if (!conn.success || !valid() || conn.cleanedWxid !== owner) throw new Error('not connected')
+      const { usernames } = await this.getPrivateSessions(owner, excluded, true)
+      const d = await this.computeAggregateByCursor(usernames, start, end, valid)
+      if (!valid()) throw new Error('scope')
+      const ids = Object.keys(d.sessions).sort((a,b) => d.sessions[b].total - d.sessions[a].total).slice(0,20)
+      const names = ids.length ? await wcdbService.getDisplayNames(ids) : null
+      const avatars = ids.length ? await wcdbService.getAvatarUrls(ids) : null
+      const c = d.typeCounts, text = (c[1]||0)+(c[244813135921]||0)
+      const data: ReceptionStats = {
+        updated: Date.now(),
+        statistics: { totalMessages:d.total, textMessages:text, imageMessages:c[3]||0, voiceMessages:c[34]||0,
+          videoMessages:c[43]||0, emojiMessages:c[47]||0, otherMessages:d.total-text-[3,34,43,47].reduce((n,k)=>n+(c[k]||0),0),
+          sentMessages:d.sent, receivedMessages:d.received, firstMessageTime:d.firstTime||null, lastMessageTime:d.lastTime||null,
+          activeDays:Object.keys(d.daily).length, messageTypeCounts:c },
+        rankings:ids.map(username=>({ username, displayName:names?.map?.[username] || username,
+          avatarUrl:avatars?.map?.[username], messageCount:d.sessions[username].total, sentCount:d.sessions[username].sent,
+          receivedCount:d.sessions[username].received, lastMessageTime:d.sessions[username].lastTime })),
+        timeDistribution:{ hourlyDistribution:d.hourly, weekdayDistribution:{...d.weekday,7:d.weekday[0]||0}, monthlyDistribution:d.monthly },
+        selfSentDailyDistribution:{ unit:'day', dailyDistribution:this.completeDailyDistribution(d.sentDaily,start,Math.min(end,Math.floor(Date.now()/1000))),
+          totalMessages:d.sent,firstMessageTime:d.firstTime||null,lastMessageTime:d.lastTime||null,beginTimestamp:start,endTimestamp:end }
+      }
+      if (!valid()) throw new Error('scope')
+      await mkdir(this.statsDir(), {recursive:true})
+      await writeFile(file+'.tmp', JSON.stringify(data), {mode:0o600})
+      await rename(file+'.tmp',file)
+      return data
+    }
+    const task = calculate().finally(() => this.reports.delete(key))
+    this.reports.set(key, task)
+    return task
+  }
+
   async getOverallStatistics(force = false): Promise<{ success: boolean; data?: ChatStatistics; error?: string }> {
     try {
       const conn = await this.ensureConnected()
@@ -832,6 +849,7 @@ class AnalyticsService {
   }
 
   async clearCache(): Promise<{ success: boolean; error?: string }> {
+    await rm(this.statsDir(), { recursive: true, force: true }).catch(() => {})
     this.aggregateCache = null
     this.fallbackAggregateCache = null
     this.selfSentDailyCache = null

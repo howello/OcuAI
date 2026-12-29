@@ -13,7 +13,7 @@ interface ChatAnalysisHeaderProps {
 const MODE_CONFIG: Record<ChatAnalysisMode, { label: string; path: string }> = {
   private: {
     label: '私聊分析',
-    path: '/analytics/private'
+    path: '/home#private'
   },
   group: {
     label: '群聊分析',
@@ -61,7 +61,7 @@ function ChatAnalysisHeader({ currentMode, actions }: ChatAnalysisHeaderProps) {
         <button
           type="button"
           className="chat-analysis-back"
-          onClick={() => navigate('/analytics')}
+          onClick={() => navigate('/home')}
         >
           <ChevronLeft size={16} />
           <span>聊天分析</span>

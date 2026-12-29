@@ -5,8 +5,8 @@ export const assistantMenu = [
   { id: 'profile', label: '咨询者画像', icon: CircleUserRound },
   { id: 'style', label: '我的客服画像', icon: UserRoundPen },
   { id: 'knowledge', label: '医院知识库', icon: Library },
-  { id: 'tags', label: '会话标记', icon: Tag },
   { id: 'phrases', label: '话术列表', icon: BookOpen },
+  { id: 'tags', label: '会话标记', icon: Tag },
 ] as const satisfies readonly { id: AssistantTab; label: string; icon: LucideIcon; detail?: string }[]
 
 export type AssistantItem = typeof assistantMenu[number]

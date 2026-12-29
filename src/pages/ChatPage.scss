@@ -6857,3 +6857,10 @@
     max-width: 88%;
   }
 }
+
+.chat-kind {
+  margin: 12px 12px 0; display: flex; padding: 3px; background: var(--bg-tertiary); border-radius: 10px;
+  button { flex: 1; padding: 7px 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; border-radius: 8px;
+    &[aria-pressed=true] { color: var(--primary); background: var(--bg-primary); font-weight: 600; }
+  }
+}

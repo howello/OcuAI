@@ -53,7 +53,7 @@ export function QueueSettings({ tab, state }: { tab: ReplyTab; state: AssistantS
       {number('prefetch', '提前生成客户数量', 10, '1 至 10 人，包含队首当前客户。默认 2 人，其他客户排队，手动点选优先。数量越多，同时调用模型的费用可能越高。')}
       {number('reminderMinutes', '待发送提醒（分钟）', 120, '1 至 120 分钟，超时后在浮窗和首页提醒，不会自动发送。')}
       {toggle('allowPin', '允许手动置顶', '优先展示和生成置顶客户的回复，其他客户按首次等待时间排序。')}
-      {toggle('restore', '重启恢复并补入未读私聊', '开启自动拟稿时，仅在本机保存队列标识、时间与状态。恢复时重新核对，未回复的未读私聊也会进入队列并按顺序提交模型。')}
+      {toggle('restore', '重启恢复置顶', '启动时核对近 7 天的私聊。待发送与手动结束状态始终保留，仅在本机记录标识、时间与状态。')}
     </>}
     {tab === 'replyGeneration' && <>
       <div className="form-group">

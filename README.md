@@ -72,6 +72,8 @@ WeFlow 提供本地 HTTP API 服务，支持通过接口查询消息数据，可
 
 ## 面向开发者
 
+接待工作台与回复助手的离线回归可运行 `node scripts/check-assistant.cjs` 和 `node scripts/check-assistant-ui.cjs`。本地工作区的[实施记录](../docs/2026-12-29-接待工作台与回复助手设计讨论稿.md)列出了资料迁移规则和实机待验项。
+
 如果你想从源码构建或为项目贡献代码，请遵循以下步骤：
 
 ```bash

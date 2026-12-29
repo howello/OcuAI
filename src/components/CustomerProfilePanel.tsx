@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, ChevronRight, Circle, CircleCheck, LockKeyhole, LockKeyholeOpen, PenLine, Users } from 'lucide-react'
+import { Check, ChevronRight, Circle, CircleCheck, LockKeyhole, LockKeyholeOpen, PenLine, Sparkles, Square, Users } from 'lucide-react'
 import { consultationStages, fieldLabels, isStage, type CustomerProfile, type Person, type ProfileField, type SummaryFields } from '../../shared/clinic'
 import type { AssistantState } from '../../shared/assistant'
 import './CustomerProfilePanel.scss'
@@ -11,16 +11,17 @@ const date = (milliseconds: number) => new Date(milliseconds).toLocaleString('zh
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
 })
 
-type Props = { scope: string; people: Person[]; memoryState: AssistantState['memoryState'] }
-export function Customer({ scope, people, memoryState }: Props) {
+type Props = { scope: string; people: Person[]; memoryState: AssistantState['memoryState']; progress?: AssistantState['memoryProgress'] }
+export function Customer({ scope, people, memoryState, progress }: Props) {
   const [query, setQuery] = useState('')
-  const [key, setKey] = useState('')
+  const [chosen, setKey] = useState('')
+  const key = chosen || people[0]?.key || ''
   const [editing, setEditing] = useState(false)
   const selected = people.find(p => p.key === key)
   const visible = people.filter(p => (p.name + ' ' + (p.hint || '')).toLowerCase().includes(query.trim().toLowerCase()))
   return (
     <>
-      <p>首次生成回复后自动整理档案，也可以手动建档。资料按工作号加密保存在本机，AI 整理的内容请核实。</p>
+      <p>首次整理会分批读取此人全部历史文字，后续合并新增对话。资料按工作号加密保存在本机，AI 整理的内容请核实。</p>
       <div className="clinic-customer">
         <div className="clinic-contacts">
           <input type="search" placeholder="搜索咨询者" aria-label="搜索咨询者" value={query} onChange={e => setQuery(e.target.value)}/>
@@ -33,16 +34,17 @@ export function Customer({ scope, people, memoryState }: Props) {
           {editing && <small>保存或取消后可切换咨询者</small>}
         </div>
         {!selected ? <div className="clinic-empty"><Users size={30}/>从左侧选择咨询者</div> :
-          <Profile key={key} person={selected} scope={scope} memoryState={memoryState} setEditing={setEditing}/>}
+          <Profile key={key} person={selected} scope={scope} memoryState={memoryState} progress={progress} setEditing={setEditing}/>}
       </div>
     </>
   )
 }
 
 type DetailProps = Omit<Props, 'people'> & { person: Person; setEditing: (value: boolean) => void }
-function Profile({ person, scope, memoryState, setEditing }: DetailProps) {
+function Profile({ person, scope, memoryState, progress, setEditing }: DetailProps) {
   const [profile, setProfile] = useState<CustomerProfile | null>()
   const [draft, setDraft] = useState<CustomerProfile>()
+  const [generating,setGenerating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [timeline, showTimeline] = useState(false)
@@ -86,14 +88,28 @@ function Profile({ person, scope, memoryState, setEditing }: DetailProps) {
   return (
     <section className="profile-view">
       <div className="profile-head">
-        <h2>{person.name} {person.hint}</h2>
+        <h2>{person.name}</h2>
+        {!editing && <button className="profile-link profile-generate" disabled={saving && !generating}
+          title={generating ? '取消生成' : exists ? '更新档案' : '生成档案'} aria-label={generating ? '取消生成' : exists ? '更新档案' : '生成档案'}
+          onClick={async ()=>{
+            if (generating) { await api.cancelProfile(scope); return }
+            setSaving(true); setGenerating(true); setEditing(true)
+            setMessage('正在分批整理对话…')
+            try {
+              const next = await api.generateProfile(scope,person.key)
+              if (next) setProfile(next)
+              setMessage(next ? next.revision === profile.revision ? '档案已是最新' : '档案已更新' : '未更新。请检查聊天记录、模型设置或稍后重试。')
+            } catch { setMessage('更新失败，原档案已保留。') }
+            finally { setSaving(false); setGenerating(false); setEditing(false) }
+          }}>{generating ? <Square size={16}/> : <Sparkles size={17}/>}</button>}
+        {person.hint && <small className="profile-hint">{person.hint}</small>}
         {!editing && <button className="profile-link profile-edit" disabled={saving} onClick={() => openEditor(profile)}>
           <PenLine size={14}/>{exists ? '编辑档案' : '手动建档'}
         </button>}
       </div>
-      {message && <p className="profile-feedback" role="status">{message}</p>}
+      {message && <p className="profile-feedback" role="status">{message} {generating && progress && <span>{progress.done} / {progress.total} 条</span>}</p>}
       {draft ? <ProfileEditor value={draft} update={setDraft} busy={saving} cancel={() => openEditor()} save={() => save(draft)}/> :
-        !exists ? <p>暂无档案。可手动建档，或在小窗为此人生成一次回复。</p> :
+        !exists ? <p>暂无档案。点击上方星光图标，按此人的历史对话生成档案。</p> :
           <>
             <div className="profile-info">
               <strong>{profile.fields.stage || '阶段待确认'} {locked('stage')}</strong>

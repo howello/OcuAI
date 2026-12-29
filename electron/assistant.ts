@@ -13,10 +13,14 @@ import { AssistantImport } from './services/assistantImport'
 import { AssistantInbox } from './services/assistantInbox'
 import { AssistantPhrases } from './services/assistantPhrases'
 import { AssistantReplyService } from './services/assistantReplyService'
+import { parseResult } from './services/assistantWorkTasks'
 import { AssistantWork } from './services/assistantWork'
 import { nextBatchAt, type WorkAction } from '../shared/assistantWork'
 import { readAssistantModel, streamReply, AssistantError, usesThinkingFallback } from './services/assistantStreamService'
 import { FloatingWindow } from './windows/floatingWindow'
+
+import { analyticsService } from './services/analyticsService'
+import { matchesMenuCode } from '../shared/advancedMenus'
 
 interface AssistantOptions {
   icon?: string
@@ -37,7 +41,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     void inbox.sync()
     notifyMain()
   }
-  const floating = new FloatingWindow(config, hideFloating, refresh, () => { inbox.stop(); replies.syncContacts(false); replies.cancel() }, icon, () => { replies.cancel() })
+  const floating = new FloatingWindow(config, hideFloating, refresh, () => { replies.syncContacts(false); replies.cancel() }, icon, () => { replies.cancel() })
   let floatingState: AssistantStatus['state'] = 'idle'
   const notifyMain = () => {
     const win = mainWindow()
@@ -47,7 +51,12 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   const clinic = clinicStore ?? new AssistantClinic(join(app.getPath('userData'), 'assistant-clinic'))
   const importer = new AssistantImport()
   const memory = new AssistantMemory(memoryStore ?? localMemoryStore(join(app.getPath('userData'), 'assistant-memory'), safeStorage), refresh)
-  const writeText = copy ?? ((text: string) => clipboard.writeText(text))
+  const writeText = copy ?? ((text: string) => {
+    clipboard.writeText(text)
+    if (clipboard.readText().replace(/\r\n/g,'\n') !== text.replace(/\r\n/g,'\n')) {
+      throw new Error('剪贴板写入失败')
+    }
+  })
   const phrases = new AssistantPhrases(clinic, writeText)
   const replies = new AssistantReplyService(config, chats, {
     copy: writeText,
@@ -64,10 +73,21 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     if (floating.win && !floating.win.isDestroyed()) {
       const view = inbox.view()
       const generic = !['idle', 'picker', 'loading'].includes(floatingState)
-      floating.resizeFor(floatingState, floatingState !== 'idle' && (!!view.selected || generic))
+      floating.resizeFor(floatingState, floatingState !== 'idle' && (!!view.selected || generic), !!view.matches?.length)
       floating.win.webContents.send('assistant:queue', { ...view, side: floating.side })
     }
     if (!streaming) notifyMain()
+  }
+  clinic.merge = signal => {
+    const model = readAssistantModel(config)
+    if (!model.apiBaseUrl || !model.apiKey) return undefined
+    return async (item,candidates)=>{
+      const fields = ({title,body,kind}:typeof item)=>({title,body,kind})
+      const payload = JSON.stringify({item:fields(item),candidates:candidates.map(fields)})
+      const out = parseResult(await streamReply(model,payload,signal,()=>{},'merge'))
+      if (!Number.isInteger(out.index) || out.index < -1 || out.index >= candidates.length) throw new Error('无效的合并结果')
+      return out
+    }
   }
   const work = new AssistantWork(clinic, chats, (purpose, payload, signal) => {
     const model = readAssistantModel(config)
@@ -77,14 +97,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   const options = () => queueOptions(config.get('assistantQueueOptions'))
   const store = queueStore(join(app.getPath('userData'), 'assistant-queue'))
   const inbox: AssistantInbox = new AssistantInbox(chats, {
-    account: () => replies.unlocked && replies.useChatHistory && floating.win && !floating.win.isDestroyed()
-      && floating.win.isVisible() ? account() : '',
-    observed: (...args) => {
-      try { work.observe(account(), ...args) } catch { /* 统计不可用时不影响接待 */ }
-    },
-    sent: (...args) => {
-      try { work.observeSent(account(), ...args) } catch { /* 统计不可用时不影响接待 */ }
-    },
+    account: () => replies.unlocked && replies.useChatHistory ? account() : '',
+    phrases: () => clinic.snapshot(account()).knowledge.filter(k=>k.kind === '常用话术'),
     autoExpand: () => clinic.autoExpandEnabled(account()),
     incoming: () => {
       // 已显示的球原地展开，不调用 show/focus，也不改变当前接待对象。
@@ -123,8 +137,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   }
 
   function hideFloating() {
-    work.clearExposure()
-    inbox.stop()
+    requested = undefined
     replies.cancel()
     config.set('assistantFloatingEnabled', false)
     floating.win?.hide()
@@ -152,12 +165,13 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       autoExpand: unlocked && clinic.autoExpandEnabled(account()),
       autoDraft: unlocked && clinic.autoDraftEnabled(account()),
       learning: unlocked && replies.chatAvailable && account() ? clinic.learningStatus(account()) : undefined,
-      clinicAccess: unlocked && replies.chatAvailable && account() ? clinic.access(account()) : undefined,
       recentCount: replies.recentCount,
       queueOptions: options(),
+      sent: unlocked ? inbox.sentToday() : [],
       queue: unlocked ? inbox.view().rows : [],
       accountScope: unlocked ? accountKey(config.getMyWxidCleaned() || '') : '',
       memoryState: memory.state,
+      memoryProgress: unlocked ? memory.progress : undefined,
       thinkingFallback: !!model && usesThinkingFallback(model)
     }
   }
@@ -168,8 +182,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     { label: '咨询者画像', click: () => open('profile') },
     { label: '我的客服画像', click: () => open('style') },
     { label: '医院知识库', click: () => open('knowledge') },
-    { label: '标记当前会话', click: () => open('tags') },
     { label: '话术列表', click: () => open('phrases') },
+    { label: '会话标记', click: () => open('tags') },
     { type: 'separator' },
     { label: '设置', click: openSettings },
     { label: '隐藏小窗', click: hideFloating },
@@ -181,6 +195,19 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
   const isFloating = (event: IpcMainInvokeEvent) => from(event, floating.win)
   const isMain = (event: IpcMainInvokeEvent) => from(event, mainWindow())
+  let advancedFor: string | undefined
+  const setAdvanced = (visible: boolean) => {
+    advancedFor = visible ? account() : undefined
+    const win = mainWindow()
+    if (win && !win.isDestroyed()) win.webContents.send('assistant:menus', visible)
+  }
+  ipcMain.handle('assistant:advancedMenus', (event, code) => {
+    if (!isMain(event) || !replies.unlocked) return false
+    if (code === undefined) return advancedFor === account()
+    if (!matchesMenuCode(code)) return false
+    setAdvanced(true)
+    return true
+  })
   ipcMain.handle('assistant:showContacts', (event, force) => {
     if (isFloating(event) && floating.win?.isVisible()) void replies.openContacts(force === true)
   })
@@ -194,19 +221,45 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       else if (!key && !replies.useChatHistory) void replies.generate('')
     }
   })
-  ipcMain.on('assistant:displayed', (event, key: string, requestId: number) => {
-    if (isFloating(event) && floating.win?.isVisible() && floatingState !== 'idle') inbox.displayed(key, requestId)
+  ipcMain.handle('assistant:today',async (event,scope:string,key:string)=>{
+    if (!allowed(event,scope) || !replies.useChatHistory) return []
+    const rows = await inbox.today(key)
+    return allowed(event,scope) ? rows : []
   })
+  let requested: {scope: string; key: string} | undefined
+  let mounted: Electron.WebContents | undefined
+  async function attend() {
+    const row = requested
+    if (!row || mounted !== floating.win?.webContents || row.scope !== getState().accountScope) return
+    if (floatingState !== 'picker') await replies.openContacts(false, true)
+    if (requested !== row || row.scope !== getState().accountScope) return
+    requested = undefined
+    inbox.action('select', row.key)
+  }
   ipcMain.handle('assistant:getQueue', event => {
-    if (isFloating(event)) return { ...inbox.view(), side: floating.side }
+    if (isFloating(event)) {
+      mounted = event.sender
+      void attend()
+      return { ...inbox.view(), side: floating.side }
+    }
   })
-  ipcMain.handle('assistant:queueAction', (event, action: QueueAction, key?: string) => {
-    if (isFloating(event) && floating.win?.isVisible() && floatingState !== 'idle') inbox.action(action, key)
+  ipcMain.handle('assistant:queueAction', (event, action: QueueAction, key?: string, token?: string) => {
+    if (!isFloating(event) || !floating.win?.isVisible() || floatingState === 'idle') return
+    if (action === 'finish' && key && token) inbox.finish(key,token)
+    else inbox.action(action,key)
   })
-  ipcMain.handle('assistant:attend', async (event, scope: string, key: string) => {
+  ipcMain.handle('assistant:finishRound', (event, scope: string, key: string, token: string) => {
+    if (allowed(event,scope)) inbox.finish(key,token)
+  })
+  ipcMain.handle('assistant:copyMatched', (event,key: string,token: string,id: string,version: number,paste: boolean) => {
+    if (isFloating(event) && floating.win?.isVisible() && floatingState !== 'idle' && replies.useChatHistory)
+      return inbox.copyChoice(0,0,paste === true,{key,token,id,version})
+  })
+  ipcMain.handle('assistant:attend', (event, scope: string, key: string) => {
     if (!allowed(event, scope) || !inbox.view().rows.some(row => row.key === key)) return
-    if (floatingState !== 'picker') await replies.openContacts()
-    if (allowed(event, scope) && floating.win?.isVisible()) inbox.action('select', key)
+    requested = {scope,key}
+    if (!floating.win?.isVisible()) showFloating()
+    return attend()
   })
   ipcMain.handle('assistant:setQueueOptions', (event, scope: string, value: QueueOptions) => {
     if (!allowed(event, scope) || !value || typeof value !== 'object') return false
@@ -229,36 +282,45 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     if (!owner) return
     let next = Infinity
     try {
-      next = nextBatchAt(clinic.work(owner).work, clinic.learningStatus(owner), Date.now())
+      next = nextBatchAt(clinic.work(owner).work, clinic.ruleCount(), Date.now())
     } catch { return }
     if (!Number.isFinite(next)) return
     // setTimeout 上限约 24.8 天；更远的任务先登记上限，到期时再重算。
-    const delay = Math.min(Math.max(0, next - Date.now()), 2147483000)
+    const delay = Math.min(Math.max(10000, next - Date.now()), 2147483000)
     dueTimer = setTimeout(() => { dueTimer = undefined; checkLearning() }, delay)
     dueTimer.unref()
   }
   async function checkLearning() {
-    scheduleLearning()
     if (!replies.unlocked || !replies.useChatHistory) return
     const owner = account()
     const valid = () => !!learningTimer && replies.unlocked && replies.useChatHistory && owner === account()
     try {
-      if (owner) await work.due(owner, valid)
-      const changed = await clinic.runDue(owner, chats, valid)
-      if (changed && valid()) refresh()
+      if (owner && await work.due(owner, valid) && valid()) {
+        inbox.refreshMatches()
+        refresh()
+      }
     } catch { /* 锁定、数据暂不可用或任务中断，保留原有统计，下一轮重试。 */ }
     finally { if (valid()) scheduleLearning() }
   }
   const allowed = (event: IpcMainInvokeEvent, scope: string) =>
     isMain(event) && replies.unlocked && accountKey(account()) === scope
+  ipcMain.handle('assistant:receptionStats', async (event, scope, from, to, force) => {
+    const valid = () => allowed(event, scope) && replies.chatAvailable
+    if (!valid() || typeof from !== 'string' || typeof to !== 'string') return null
+    try {
+      const result = await analyticsService.receptionStats(from, to, force === true, valid)
+      return valid() ? result : null
+    } catch { return null }
+  })
   ipcMain.handle('assistant:work', async (event, scope: string, action: WorkAction) => {
     if (!allowed(event, scope) || !account() || !action || !replies.chatAvailable) return null
     const owner = account()
     const valid = () => allowed(event, scope) && owner === account() &&
-      (!['run', 'topics', 'draft'].includes(action.type) || replies.useChatHistory)
+      (['read','stop','settings'].includes(action.type) || replies.useChatHistory)
     try {
       const view = await work.action(owner, action, valid)
-      if (action.type !== 'read') {
+      if (!['read','conversation','topics'].includes(action.type)) {
+        inbox.refreshMatches()
         notifyMain()
         scheduleLearning()
       }
@@ -270,8 +332,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     try { return clinic.managementSnapshot(account()) } catch { return null }
   })
   ipcMain.handle('assistant:parseImport', async (event, scope: string, mode: ImportMode, text: string) => {
-    const valid = () => allowed(event, scope) && clinic.access(account()).canManage
-    if (!valid()) return { error: '请先解锁并核对资料管理权限。' }
+    const valid = () => allowed(event, scope) && !!account()
+    if (!valid()) return { error: '请先解锁并选择工作号。' }
     try {
       return await importer.parse(readAssistantModel(config), mode, text, clinic.snapshot(account()).knowledge,
         valid, (part, total) => {
@@ -282,25 +344,13 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   ipcMain.on('assistant:cancelImport', event => { if (isMain(event)) importer.cancel() })
   ipcMain.handle('assistant:changeClinic', async (event, scope: string, revision: number, change: ClinicChange) => {
     if (!allowed(event, scope) || !change) return null
-    if ((change.action === 'access' || change.action === 'autoDraft' || change.action === 'autoExpand') && !replies.chatAvailable) return null
-    const needsHistory = change.action === 'learn' || change.action === 'feedback' || change.action === 'clearFeedback'
-      || (change.action === 'schedule' && change.schedule?.enabled)
-      || (change.action === 'autoDraft' && change.enabled)
+    if ((change.action === 'autoDraft' || change.action === 'autoExpand') && !replies.chatAvailable) return null
+    const needsHistory = change.action === 'autoDraft' && change.enabled
     const valid = () => allowed(event, scope) && (!needsHistory || replies.useChatHistory)
     if (!valid()) return null
-    if (change.action !== 'autoExpand') {
-      work.stop()
-      importer.cancel()
-      inbox.stop()
-      replies.reset()
-    }
     try {
-      const updated = await clinic.change(account(), revision, change, chats, valid)
-      if (updated && change.action === 'autoDraft') {
-        if (!change.enabled) store.write(account(), [])
-        else void inbox.sync(false) // 首次授权从现在开始。重启恢复时才补入旧未读。
-      }
-      if (updated && change.action === 'schedule') scheduleLearning()
+      const updated = await clinic.change(account(), revision, change, valid)
+      if (updated) inbox.refreshMatches()
       return updated && valid() ? clinic.managementSnapshot(account()) : null
     } catch { return null } finally { refresh() }
   })
@@ -311,27 +361,28 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       return allowed(event, scope) && replies.useChatHistory ? list.map(publicPerson) : []
     } catch { return [] }
   })
-  ipcMain.handle('assistant:getLearningSamples', async (event, scope: string, key: string) => {
-    const valid = () => allowed(event, scope) && replies.useChatHistory
-    if (!valid()) return null
-    try {
-      const samples = await clinic.learningSamples(account(), key, chats, valid)
-      return valid() ? samples : null
-    } catch { return null }
-  })
   ipcMain.handle('assistant:copyPhrase', async (event, scope: string, request: PhraseCopy) => {
     const valid = () => allowed(event, scope)
     if (!valid()) return false
     try { return await phrases.copy(account(), request, valid) } catch { return false }
   })
+  let profileJob: AbortController | undefined
   const accessProfile = async (event: IpcMainInvokeEvent, scope: string, key: string,
-    action: { type: 'read' } | { type: 'edit'; profile: ProfileEdit } | { type: 'source'; revision: string; index: number }) => {
+    action: { type: 'read' } | { type: 'generate'; job: AbortController } | { type: 'edit'; profile: ProfileEdit } | { type: 'source'; revision: string; index: number }) => {
     const valid = () => allowed(event, scope) && replies.useChatHistory
     if (!valid()) return null
     try {
       const list = await fetchPeople(chats, account(), new AbortController().signal)
       const person = list.find(row => row.key === key)
       if (!person || !valid()) return null
+      if (action.type === 'generate') {
+        const model = readAssistantModel(config)
+        if (!model.apiBaseUrl || !model.apiKey || action.job.signal.aborted) return null
+        const ok = await memory.schedule(chats, account(), person.sessionId, model, valid, action.job.signal)
+        if (!ok || !valid() || action.job.signal.aborted) return null
+        replies.invalidateProfile(key)
+        inbox.invalidate(key)
+      }
       if (action.type === 'source') {
         return await memory.source(chats, account(), person.sessionId, action.revision, action.index, valid)
       }
@@ -345,6 +396,20 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       return customerProfile(account(), person.sessionId, record)
     } catch { return null }
   }
+  ipcMain.handle('assistant:generateProfile', async (event,scope: string,key: string) => {
+    if (!allowed(event,scope) || profileJob) return null
+    const job = profileJob = new AbortController()
+    try { return await accessProfile(event,scope,key,{type:'generate',job}) }
+    finally { if (profileJob === job) profileJob = undefined }
+  })
+  ipcMain.handle('assistant:cancelProfile',(event,scope: string)=>{
+    if (allowed(event,scope) && profileJob) {
+      profileJob.abort()
+      memory.state = 'idle'
+      memory.progress = undefined
+      refresh()
+    }
+  })
   ipcMain.handle('assistant:getProfile', (event, scope: string, key: string) => accessProfile(event, scope, key, { type: 'read' }))
   ipcMain.handle('assistant:saveProfile', (event, scope: string, key: string, profile: ProfileEdit) =>
     profile ? accessProfile(event, scope, key, { type: 'edit', profile }) : null)
@@ -370,7 +435,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   })
   ipcMain.on('assistant:setLocked', (event, locked: boolean) => {
     if (isMain(event) && typeof locked === 'boolean') {
-      if (locked) { work.stop(); importer.cancel() }
+      if (locked) { setAdvanced(false); work.stop(); importer.cancel() }
       replies.setLocked(locked)
       refresh()
     }
@@ -427,6 +492,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       void inbox.sync()
     },
     disconnect() {
+      setAdvanced(false)
       work.stop()
       inbox.stop()
       replies.reset()
@@ -445,6 +511,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       refresh()
     },
     configChanged(key: string) {
+      if (key === 'clear' || advancedFor !== undefined && advancedFor !== account()) setAdvanced(false)
       if (/^(aiModelApi|aiInsightApi|myWxid|dbPath|onboardingDone|assistantUseChatHistory|clear)/.test(key)) {
         work.stop()
         inbox.stop()

@@ -339,8 +339,22 @@ export class ConfigService {
     this.migrateAuthFields()
     this.migrateAiConfig()
     if (!runningInWorker) {
+      this.removeLegacyUsageSettings()
       this.cacheMapStore = new CacheMapStore(this.getUserDataPath())
       this.migrateCacheMapKeys()
+    }
+  }
+
+  // 只在主进程清理旧版授权标记。即使设置文件只读，也不影响正常启动。
+  private removeLegacyUsageSettings(): void {
+    try {
+      const saved = this.store.store as ConfigSchema & { analyticsConsent?: boolean; analyticsDenyCount?: number }
+      if (!('analyticsConsent' in saved || 'analyticsDenyCount' in saved)) return
+      delete saved.analyticsConsent
+      delete saved.analyticsDenyCount
+      this.store.store = saved
+    } catch {
+      console.warn('未能清理旧版统计设置')
     }
   }
 
@@ -1153,4 +1167,3 @@ export class ConfigService {
     this.unlockPassword = null
   }
 }
-

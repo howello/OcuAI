@@ -19,7 +19,20 @@
   .profile-head, .profile-next, .profile-field > div, .profile-event > div, .profile-actions {
     display: flex; justify-content: space-between; gap: 12px; align-items: center;
   }
-  .profile-head { min-height: 34px; margin-bottom: 6px; }
+  .profile-head {
+    min-height: 34px;
+    margin-bottom: 6px;
+    justify-content: flex-start;
+    gap: 6px;
+    h2 { margin: 0; min-width: 0; }
+    .profile-generate {
+      padding: 6px;
+      border-radius: 8px;
+      &:hover:enabled { background: var(--reply-soft); }
+    }
+    .profile-hint { color: var(--text-secondary); }
+    .profile-edit { margin-left: auto; }
+  }
   .profile-link {
     display: inline-flex; align-items: center; gap: 5px; font-size: 13px;
     color: var(--reply-accent); flex-shrink: 0; padding: 5px 0;

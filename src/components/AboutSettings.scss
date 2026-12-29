@@ -1,0 +1,102 @@
+.tab-content.about-tab {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  align-items: center;
+  text-align: center;
+  padding: 0;
+  color: var(--text-primary);
+
+  .about-card {
+    width: 100%;
+    padding: 36px 0;
+    margin: auto 0;
+  }
+
+  .about-logo {
+    width: 92px;
+    height: 92px;
+    padding: 0;
+    border: 0;
+    border-radius: 23px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 16%, transparent);
+    cursor: pointer;
+    user-select: none;
+    img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    &:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+  }
+
+  h2 {
+    margin: 19px 0 0;
+    font-size: 28px;
+    font-weight: 650;
+    span { font-size: 20px; color: var(--text-secondary); font-weight: 500; }
+  }
+  .about-role { margin: 7px 0 0; font-size: 15px; color: var(--text-secondary); }
+  .about-version {
+    display: inline-block;
+    margin: 14px 0 0;
+    padding: 4px 12px;
+    border-radius: 18px;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+    font-size: 13px;
+  }
+  .about-description {
+    margin: 28px auto 0;
+    max-width: 400px;
+    line-height: 1.9;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+  > footer { color: var(--text-tertiary); font-size: 12px; padding: 12px; }
+}
+
+dialog.admin-password {
+  margin: auto;
+  width: min(360px, calc(100vw - 40px));
+  padding: 22px;
+  text-align: left;
+  border-radius: 16px;
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  box-shadow: 0 20px 70px #0003;
+  &::backdrop { background: rgb(10 20 28 / 42%); }
+  header {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    margin-bottom: 20px;
+    > svg { color: var(--primary); }
+    h3 { font-size: 17px; margin: 0 auto 0 0; }
+    button {
+      display: grid;
+      place-items: center;
+      border: 0;
+      border-radius: 6px;
+      padding: 5px;
+      color: var(--text-secondary);
+      background: transparent;
+      cursor: pointer;
+      &:hover { background: var(--bg-tertiary); }
+    }
+  }
+  label { display: block; font-size: 14px; margin-bottom: 8px; }
+  input {
+    box-sizing: border-box;
+    width: 100%;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    padding: 10px 12px;
+    font-size: 16px;
+    border-radius: 8px;
+    letter-spacing: 3px;
+    &:focus { outline: 2px solid var(--primary); }
+  }
+  [role=alert] { color: var(--danger, #c54535); font-size: 13px; margin: 9px 0 0; }
+  .admin-actions { margin-top: 22px; display: flex; gap: 10px; justify-content: flex-end; }
+}

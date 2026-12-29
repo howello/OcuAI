@@ -73,14 +73,6 @@ export default function AssistantFloatingPage() {
     return () => { stopClose(); window.removeEventListener('keydown', key) }
   }, [current?.key, current?.pendingAt, pasting])
   const idle = main.state === 'idle'
-  const visibleRequest = status.state === 'ready' && !idle ? status.requestId : undefined
-  useEffect(() => {
-    if (!visibleRequest || !current?.key) return
-    const frame = requestAnimationFrame(() => {
-      if (!document.hidden) api.displayed(current.key, visibleRequest)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [visibleRequest, current?.key])
   useEffect(() => {
     if (idle) return
     const timer = panelIdle(() => { stopClose(); void api.cancel() })
@@ -256,17 +248,13 @@ export default function AssistantFloatingPage() {
               <button className="reply-back" aria-label="收起回复卡片" disabled={pasting}
                 onClick={() => current ? action('close') : openPicker()}><X size={17}/></button>
             </header>
-            {target?.price && <aside className="price-notice">
-              <strong>{target.price.reason} · 不报价</strong>
-              <div>历史　{target.price.history}</div><div>院内　{target.price.current}</div>
-            </aside>}
             {current?.preview && <p className="reply-last">{current.preview}</p>}
             {current?.state === '有补充' && <div className="reply-news">
               客户补充了消息，原候选仍可用
               <button disabled={pasting} onClick={() => action(queue.replacement ? 'adopt' : 'refresh')}>{queue.replacement ? '切换新回复' : '更新回复'}</button>
             </div>}
             {pasting ? <div className="reply-message">正在核对微信和输入框，请暂时不要移动鼠标。</div>
-              : status.state === 'done' ? <div className="reply-message">{current ? '已请求粘贴，请在微信核对并手动发送。' : '已复制'}</div>
+              : status.state === 'done' ? <div className="reply-message">{current ? (current.delivery === 'requested' ? '已请求粘贴，请在微信核对并手动发送。' : '已复制，请在微信手动粘贴并发送。') : '已复制'}</div>
               : status.state === 'error' ? <div className="reply-message">{status.message}</div>
               : <>
                 <div className={'reply-source ' + (target?.source || '')}>
@@ -295,9 +283,23 @@ export default function AssistantFloatingPage() {
                 <button className="reply-retry" onClick={() => current ? action('refresh') : picker || target ? api.generate('') : openPicker()}>
                   <RotateCw size={13}/>重新生成
                 </button>}
+              {current && <button onClick={()=>api.queueAction('finish',current.key,current.token)}>结束本轮</button>}
               {current && todo.some(p => p.key !== current.key) && <button onClick={() => action('next')}>下一位 <ChevronRight size={14}/></button>}
             </footer>}
           </section>
+          {current?.token && !!queue.matches?.length && <section className="reply-panel reply-card phrase-hits" onPointerEnter={stopClose}>
+            <header><strong>匹配话术 · {queue.matches.length}</strong></header>
+            <div className="reply-options">{queue.matches.map(hit=>{
+              const use = (paste: boolean) => api.copyMatched(current.key,current.token!,hit.id,hit.version,paste)
+              return <div key={hit.id} className="reply-choice-row">
+                <button disabled={pasting} className="reply-choice" onClick={e=>{if(e.detail<2) void use(mayPaste)}}>
+                  <span className="reply-strategy">{hit.title} · {hit.hits.join('、')}</span>
+                  <span className="reply-content">{hit.body}</span>
+                </button>
+                {mayPaste && <button disabled={pasting} className="reply-copy" onClick={()=>use(false)}><Copy size={13}/>仅复制</button>}
+              </div>
+            })}</div>
+          </section>}
         </>}
       </>)}
     </div>

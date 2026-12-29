@@ -6,7 +6,7 @@ export const rail = { width: 308, height: 528 }
 const extra = 402
 
 // 展开和收起都从同一个列表位置计算。两侧空间都不够时上下排，避免移动列表或跨屏。
-export function assistantLayout(anchor: AssistantPoint, area: Bounds, open: boolean, detail: boolean) {
+export function assistantLayout(anchor: AssistantPoint, area: Bounds, open: boolean, detail: boolean, matches = false) {
   const width = Math.min(area.width, open ? rail.width : bubble.width)
   const height = Math.min(area.height, open ? rail.height : bubble.height)
   const right = area.x + area.width
@@ -15,7 +15,7 @@ export function assistantLayout(anchor: AssistantPoint, area: Bounds, open: bool
   const leftRoom = x - area.x
   const rightRoom = right - x - width
   const side = Math.max(leftRoom, rightRoom) < 302 ? 'below' : leftRoom > rightRoom ? 'left' : 'right'
-  const grow = !detail || !open || side === 'below' ? 0 : Math.min(extra, Math.max(leftRoom, rightRoom))
+  const grow = !detail || !open || side === 'below' ? 0 : Math.min(matches ? extra + 318 : extra, Math.max(leftRoom, rightRoom))
   return {
     side: side as 'left' | 'right' | 'below',
     bounds: { x: side === 'left' ? x - grow : x, y, width: width + grow, height }

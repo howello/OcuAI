@@ -919,7 +919,7 @@ function WelcomePage({ standalone = false }: WelcomePageProps) {
 
           <div className="sidebar-footer">
             <ShieldCheck size={14} />
-            <span>数据仅在本地处理，不上传服务器</span>
+            <span>聊天分析在本机完成，AI 功能使用你配置的模型服务</span>
           </div>
         </div>
 

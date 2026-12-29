@@ -51,8 +51,8 @@ export function parseItems(reply: string, mode: ImportMode, source: string): Kno
         if (!numbers.some(n => Number(n) === Number(amount))) throw new AssistantError('有报价未在原文找到对应数字，请核对原文后重试。')
       }
       const candidate: KnowledgeItem = {
-        id: '', version: 0, approved: false, title, body, kind,
-        keywords, aliases: field('aliases'), questions: field('questions'), start: field('start'), end: field('end'), amount, stage
+        id: '', version: 0, approved: true, title, body, kind,
+        keywords, aliases: field('aliases'), questions: field('questions'), start: '', end: '', amount, stage
       }
       const problem = questionProblem(candidate)
       if (problem) throw new AssistantError('第 ' + (index + 1) + ' 条 · ' + problem)
@@ -61,7 +61,7 @@ export function parseItems(reply: string, mode: ImportMode, source: string): Kno
     })
   } catch (error) {
     if (error instanceof AssistantError) throw error
-    throw new AssistantError('模型返回的资料格式、日期或内容无效，请先检查原文是否含个人信息，或分段重试。')
+    throw new AssistantError('模型返回的资料格式或内容无效，请先检查原文是否含个人信息，或分段重试。')
   }
 }
 
@@ -69,7 +69,7 @@ export class AssistantImport {
   private task?: AbortController
   cancel() { this.task?.abort() }
 
-  async parse(model: ReturnType<typeof readAssistantModel>, mode: ImportMode, text: string, existing: KnowledgeItem[],
+  async parse(model: ReturnType<typeof readAssistantModel>, mode: ImportMode, text: string, _existing: KnowledgeItem[],
     valid: () => boolean, progress: (part: number, total: number) => void): Promise<ImportResult> {
     if (!valid() || typeof text !== 'string' || !['knowledge', 'phrases'].includes(mode)) return { error: '当前账号无权导入资料。' }
     if (!model.apiKey || !model.apiBaseUrl) return { error: '请先在 AI 设置中配置模型。' }
@@ -79,7 +79,7 @@ export class AssistantImport {
     let part = 0
     try {
       const chunks = importChunks(text)
-      const seen = new Set(existing.map(importIdentity))
+      const seen = new Set<string>()
       const items: KnowledgeItem[] = []
       let duplicates = 0
       for (const source of chunks) {
@@ -88,7 +88,7 @@ export class AssistantImport {
         const result = await streamReply(model, JSON.stringify({ source }), task.signal, () => {}, mode)
         if (!current()) throw new Error()
         for (const item of parseItems(result, mode, source)) {
-          const id = importIdentity(item)
+          const id = JSON.stringify([importIdentity(item),item.keywords,item.aliases,item.questions])
           if (seen.has(id)) { duplicates++; continue }
           seen.add(id)
           if (items.length >= importItemLimit) throw new AssistantError('单次最多导入 300 条，请分批处理。')

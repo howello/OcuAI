@@ -1,18 +1,12 @@
-import { useState, useEffect, useCallback, type ReactNode } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
+import { dateRange, periods, type ReceptionStats } from '../../shared/receptionStats'
 import { Users, Clock, MessageSquare, Send, Inbox, Calendar, Loader2, RefreshCw, Medal, UserMinus, Search, X } from 'lucide-react'
 import ReactECharts from 'echarts-for-react'
 import { useAnalyticsStore } from '../stores/analyticsStore'
 import { useThemeStore } from '../stores/themeStore'
-import {
-  finishBackgroundTask,
-  isBackgroundTaskCancelRequested,
-  registerBackgroundTask,
-  updateBackgroundTask
-} from '../services/backgroundTaskMonitor'
 import './AnalyticsPage.scss'
 import { Avatar } from '../components/Avatar'
-import ChatAnalysisHeader from '../components/ChatAnalysisHeader'
+
 
 interface ExcludeCandidate {
   username: string
@@ -23,11 +17,24 @@ interface ExcludeCandidate {
 
 const normalizeUsername = (value: string) => value.trim().toLowerCase()
 
-function AnalyticsPage() {
+function AnalyticsPage({scope}: {scope:string}) {
   const [isLoading, setIsLoading] = useState(false)
-  const [loadingStatus, setLoadingStatus] = useState('')
+  const loadingStatus = '正在统计所选区间…'
   const [error, setError] = useState<string | null>(null)
-  const [progress, setProgress] = useState(0)
+  const [period, setPeriod] = useState<string>('本周')
+  const [today,setToday] = useState(() => dateRange('今天')[0])
+  const [custom, setCustom] = useState<readonly [string,string]>(() => [dateRange('本周')[0],today])
+  useEffect(() => {
+    const timer = setInterval(() => setToday(dateRange('今天')[0]), 30000)
+    return () => clearInterval(timer)
+  }, [])
+  const [from,to] = period === '自定义' ? custom : dateRange(period,new Date(today+'T12:00:00'))
+  const [snapshot, setSnapshot] = useState<{key:string;data:ReceptionStats}>()
+  const key = [scope,from,to].join('/')
+  const report = snapshot?.key === key ? snapshot.data : undefined
+  const sequence = useRef(0)
+  const { statistics, rankings = [], timeDistribution, selfSentDailyDistribution } = report || {}
+  const isLoaded = !!report
   const [isExcludeDialogOpen, setIsExcludeDialogOpen] = useState(false)
   const [excludeCandidates, setExcludeCandidates] = useState<ExcludeCandidate[]>([])
   const [excludeQuery, setExcludeQuery] = useState('')
@@ -37,19 +44,7 @@ function AnalyticsPage() {
   const [draftExcluded, setDraftExcluded] = useState<Set<string>>(new Set())
 
   const chartThemeSignature = useThemeStore((state) => `${state.currentTheme}-${state.themeMode}`)
-  const {
-    statistics,
-    rankings,
-    timeDistribution,
-    selfSentDailyDistribution,
-    isLoaded,
-    setStatistics,
-    setRankings,
-    setTimeDistribution,
-    setSelfSentDailyDistribution,
-    markLoaded,
-    clearCache
-  } = useAnalyticsStore()
+  const clearCache = useAnalyticsStore(s=>s.clearCache)
 
   const loadExcludedUsernames = useCallback(async () => {
     try {
@@ -65,140 +60,23 @@ function AnalyticsPage() {
     }
   }, [])
 
-  const loadData = useCallback(async (forceRefresh = false) => {
-    const currentAnalyticsState = useAnalyticsStore.getState()
-    if (
-      currentAnalyticsState.isLoaded &&
-      !forceRefresh &&
-      currentAnalyticsState.statistics &&
-      currentAnalyticsState.timeDistribution &&
-      currentAnalyticsState.selfSentDailyDistribution
-    ) return
-    const taskId = registerBackgroundTask({
-      sourcePage: 'analytics',
-      title: forceRefresh ? '刷新分析看板' : '加载分析看板',
-      detail: '准备读取整体统计数据',
-      progressText: '整体统计',
-      cancelable: true
-    })
+  const loadData = useCallback(async (force = false) => {
+    const seq = ++sequence.current
+    const valid = !!from && !!to && from <= to && (period !== '自定义' || to <= today)
+    if (!valid) { setError('请核对起止日期'); setIsLoading(false); return }
     setIsLoading(true)
     setError(null)
-    setProgress(0)
-
-    // 监听后台推送的进度
-    const removeListener = window.electronAPI.analytics.onProgress?.((payload: { status: string; progress: number }) => {
-      setLoadingStatus(payload.status)
-      setProgress(payload.progress)
-    })
-
-    try {
-      setLoadingStatus('正在统计消息数据...')
-      updateBackgroundTask(taskId, {
-        detail: '正在统计消息数据',
-        progressText: '整体统计'
-      })
-      const statsResult = await window.electronAPI.analytics.getOverallStatistics(forceRefresh)
-      if (isBackgroundTaskCancelRequested(taskId)) {
-        finishBackgroundTask(taskId, 'canceled', {
-          detail: '已停止后续加载，当前页面分析流程已结束'
-        })
-        setIsLoading(false)
-        return
-      }
-      if (statsResult.success && statsResult.data) {
-        setStatistics(statsResult.data)
-      } else {
-        setError(statsResult.error || '加载统计数据失败')
-        finishBackgroundTask(taskId, 'failed', {
-          detail: statsResult.error || '加载统计数据失败'
-        })
-        setIsLoading(false)
-        return
-      }
-      setLoadingStatus('正在分析联系人排名...')
-      updateBackgroundTask(taskId, {
-        detail: '正在分析联系人排名',
-        progressText: '联系人排名'
-      })
-      const rankingsResult = await window.electronAPI.analytics.getContactRankings(20)
-      if (isBackgroundTaskCancelRequested(taskId)) {
-        finishBackgroundTask(taskId, 'canceled', {
-          detail: '已停止后续加载，联系人排名后续步骤未继续'
-        })
-        setIsLoading(false)
-        return
-      }
-      if (rankingsResult.success && rankingsResult.data) {
-        setRankings(rankingsResult.data)
-      }
-      setLoadingStatus('正在计算时间分布...')
-      updateBackgroundTask(taskId, {
-        detail: '正在计算时间分布',
-        progressText: '时间分布'
-      })
-      const timeResult = await window.electronAPI.analytics.getTimeDistribution()
-      if (isBackgroundTaskCancelRequested(taskId)) {
-        finishBackgroundTask(taskId, 'canceled', {
-          detail: '已停止后续加载，时间分布结果未继续写入'
-        })
-        setIsLoading(false)
-        return
-      }
-      if (timeResult.success && timeResult.data) {
-        setTimeDistribution(timeResult.data)
-      }
-      setLoadingStatus('正在统计每日发送分布...')
-      updateBackgroundTask(taskId, {
-        detail: '正在统计每日发送分布',
-        progressText: '每日发送'
-      })
-      const selfSentDailyResult = await window.electronAPI.analytics.getSelfSentDailyDistribution(0, 0, forceRefresh)
-      if (isBackgroundTaskCancelRequested(taskId)) {
-        finishBackgroundTask(taskId, 'canceled', {
-          detail: '已停止后续加载，每日发送分布结果未继续写入'
-        })
-        setIsLoading(false)
-        return
-      }
-      if (selfSentDailyResult.success && selfSentDailyResult.data) {
-        setSelfSentDailyDistribution(selfSentDailyResult.data)
-      }
-      markLoaded()
-      finishBackgroundTask(taskId, 'completed', {
-        detail: '分析看板数据加载完成',
-        progressText: '已完成'
-      })
-    } catch (e) {
-      setError(String(e))
-      finishBackgroundTask(taskId, 'failed', {
-        detail: String(e)
-      })
-    } finally {
-      setIsLoading(false)
-      if (removeListener) removeListener()
-    }
-  }, [markLoaded, setRankings, setSelfSentDailyDistribution, setStatistics, setTimeDistribution])
-
-  const location = useLocation()
-
+    const data = await window.electronAPI.assistant.receptionStats(scope,from,to,force).catch(()=>null)
+    if (seq !== sequence.current) return
+    if (data) setSnapshot({key,data})
+    else setError('暂时不能读取私聊统计，请检查聊天连接。')
+    setIsLoading(false)
+  },[key,scope,from,to,period,today])
   useEffect(() => {
-    const force = location.state?.forceRefresh === true
-    loadData(force)
-  }, [location.state, loadData])
-
-  useEffect(() => {
-    const handleChange = () => {
-      loadExcludedUsernames()
-      loadData(true)
-    }
-    window.addEventListener('wxid-changed', handleChange as EventListener)
-    return () => window.removeEventListener('wxid-changed', handleChange as EventListener)
-  }, [loadData, loadExcludedUsernames])
-
-  useEffect(() => {
-    loadExcludedUsernames()
-  }, [loadExcludedUsernames])
-
+    void loadData()
+    return () => { ++sequence.current }
+  },[loadData])
+  useEffect(() => { void loadExcludedUsernames() },[loadExcludedUsernames])
   const handleRefresh = () => loadData(true)
   const isNoSessionError = error?.includes('未找到消息会话') ?? false
 
@@ -631,15 +509,16 @@ function AnalyticsPage() {
 
   const selfSentDailyRatioData = getSelfSentDailyRatioData()
 
-  const renderPageShell = (content: ReactNode) => (
-    <div className="analytics-page-shell">
-      <ChatAnalysisHeader currentMode="private" />
-      {content}
-    </div>
-  )
-
-  const analyticsHeaderActions = (
-    <>
+  const header = (
+    <div className="report-header">
+      <h2>私聊统计</h2>
+      <div className="home-switch">
+        {periods.map(p => <button key={p} aria-pressed={p===period} onClick={()=>setPeriod(p)}>{p}</button>)}
+      </div>
+      {period==='自定义' && <span>
+        <input aria-label="开始日期" type="date" value={from} max={today} onChange={e=>setCustom([e.target.value,to])}/> 至
+        <input aria-label="结束日期" type="date" value={to} max={today} onChange={e=>setCustom([from,e.target.value])}/>
+      </span>}
       <button className="btn btn-secondary" onClick={handleRefresh} disabled={isLoading}>
         <RefreshCw size={16} className={isLoading ? 'spin' : ''} />
         {isLoading ? '刷新中...' : '刷新'}
@@ -648,18 +527,17 @@ function AnalyticsPage() {
         <UserMinus size={16} />
         排除好友{excludedUsernames.size > 0 ? ` (${excludedUsernames.size})` : ''}
       </button>
-    </>
+      <small>{from} 至 {to} {report && ' · 更新于 '+new Date(report.updated).toLocaleString('zh-CN')}</small>
+      {isLoaded && error && <small role="alert">{error} 已保留上次结果。</small>}
+    </div>
   )
-
+  const renderPageShell = (content: ReactNode) => <div className="analytics-page-shell">{header}{content}</div>
   if (isLoading && !isLoaded) {
     return renderPageShell(
       <div className="loading-container">
         <Loader2 size={48} className="spin" />
         <p className="loading-status">{loadingStatus}</p>
-        <div className="progress-bar-wrapper">
-          <div className="progress-bar-fill" style={{ width: `${progress}%` }}></div>
-        </div>
-        <span className="progress-percent">{progress}%</span>
+
       </div>
     )
   }
@@ -692,7 +570,7 @@ function AnalyticsPage() {
 
   return (
     <div className="analytics-page-shell">
-      <ChatAnalysisHeader currentMode="private" actions={analyticsHeaderActions} />
+      {header}
       <div className="page-scroll">
         <section className="page-section">
           <div className="stats-overview">
@@ -738,7 +616,7 @@ function AnalyticsPage() {
             <div className="chart-card wide self-sent-ratio-card">
               <div className="chart-title-row">
                 <h3>每日自身发送强度比例</h3>
-                <span>范围：全部 · 基线：{selfSentDailyRatioData.baseline.toFixed(1)} 条/天 · 共 {formatNumber(selfSentDailyDistribution?.totalMessages || 0)} 条</span>
+                <span>范围：{period} · 基线：{selfSentDailyRatioData.baseline.toFixed(1)} 条/天 · 共 {formatNumber(selfSentDailyDistribution?.totalMessages || 0)} 条</span>
               </div>
               <div className="chart-note">
                 比例 = 当日自身发送量 ÷ 全期每日平均自身发送量。超过 100% 表示高于本人基线

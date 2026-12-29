@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import type { AssistantState } from '../../shared/assistant'
-import type { LearningStatus } from '../../shared/clinic'
 import { useAssistantState } from './useAssistantState'
 
 import { AssistantWorkPanel } from './AssistantWorkPanel'
@@ -23,7 +22,6 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
   const api = window.electronAPI.assistant
   const [count, setCount] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
-  const [confirmAccess, setConfirmAccess] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const limit = Number(count)
@@ -76,7 +74,7 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
         {state.chatAvailable ? (
           <>
             <span className="form-hint">手动拟稿时先选人。微信当前会话只作标记。关闭聊天历史后仅生成通用回复，并暂停自动拟稿。</span>
-            <span className="form-hint">拟稿时会向模型提交最近 20 条以内的文字、档案、客服偏好和匹配的院内资料。首次手动拟稿后，后台会提交近 90 天内最多 300 条文字整理摘要，之后只合并新消息。</span>
+            <span className="form-hint">拟稿时会向模型提交最近 20 条以内的文字、档案、客服偏好和匹配的院内资料。首次生成档案会分批提交全部历史文字，之后只合并新消息。</span>
             <span className="form-hint">即时回复和后台摘要会在本机遮盖部分姓名、电话、证件号、微信号、邮箱、地址和链接。规则可能漏识别，病史、度数和其他健康描述仍可能发给外部模型。请使用模拟或已脱敏数据测试。</span>
             <form className="assistant-setting-line clinic-count" onSubmit={event => {
               event.preventDefault()
@@ -139,38 +137,9 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
             <span className="switch-slider"/>
           </label>
         </div>
-        <span className="form-hint">开启后，队首私聊的近期文字、已有档案和匹配资料会提交给所配模型，可能产生费用。默认重启会恢复队列并补入未回复的未读私聊。来信时不会操作微信。点击候选才会按「微信操作」设置填入，始终由你发送。</span>
+        <span className="form-hint">开启后，队首私聊的近期文字、已有档案和匹配资料会提交给所配模型，可能产生费用。启动时核对近 7 天最后一条来自对方的所有私聊，按配置人数预生成。来信时不会操作微信。点击候选才会按「微信操作」设置填入，始终由你发送。</span>
         <span className="form-hint">{!state.useChatHistory || !state.configured ? '请先开启聊天历史并配置模型。' :
-          !state.floating ? '小窗已隐藏，显示小窗后才会接收新消息。' : '仅在应用解锁且小窗显示时运行。跳过群聊、系统号和非文字消息。'}</span>
-      </div>}
-      {state.learning && <LearningOptions key={state.learning.revision} learning={state.learning}
-        history={state.useChatHistory} busy={busy}
-        onSave={schedule => apply(async () => {
-          const updated = await api.changeClinic(state.accountScope, state.learning!.revision, { action: 'schedule', schedule })
-          return updated ? '本账号定时学习设置已保存。' : '定时学习设置保存失败，请核对账号和更新间隔。'
-        })}/>}
-      {state.clinicAccess && state.learning && <div className="form-group">
-        <div className="assistant-setting-line">
-          <label>本机资料管理权限</label>
-          <span className="form-hint">{!state.clinicAccess.restricted ? '本机共管' : state.clinicAccess.canManage ? '资料管理员' : '普通客服'}</span>
-        </div>
-        <span className="form-hint">开启限制后，仅指定工作号可维护医院资料、话术及审核案例。其他工作号可查阅已审核资料，提交案例草稿，管理自己的画像和样本。</span>
-        {state.clinicAccess.canManage && <>
-          <span className="form-hint">仅适用于此设备。切换工作号会切换权限，请确保管理员工作号可继续使用。</span>
-          <div className="assistant-setting-line">
-            <span className="form-hint">{confirmAccess ? (state.clinicAccess.restricted ? '所有本机账号将可修改共用资料。' : '请核对当前工作号，开启后仅此账号可解除限制。') : ''}</span>
-            {confirmAccess && <button className="btn btn-secondary btn-sm" type="button" onClick={() => setConfirmAccess(false)}>取消</button>}
-            <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => {
-              if (!confirmAccess) return setConfirmAccess(true)
-              setConfirmAccess(false)
-              void apply(async () => {
-                const updated = await api.changeClinic(state.accountScope, state.learning!.revision,
-                  { action: 'access', restricted: !state.clinicAccess!.restricted })
-                return updated ? '资料管理权限已更新。' : '权限未更新，请核对工作号和资料版本。'
-              })
-            }}>{confirmAccess ? '确认更改' : state.clinicAccess.restricted ? '解除管理限制' : '仅允许当前工作号管理'}</button>
-          </div>
-        </>}
+          '解锁且启用聊天历史后持续接待。隐藏小窗不影响首页和自动拟稿。'}</span>
       </div>}
       {state.chatAvailable && (
         <div className="form-group">
@@ -189,49 +158,4 @@ function AssistantOptions({ state, onOpenModel }: Props & { state: AssistantStat
       )}
     </div>
   )
-}
-
-const intervals = [
-  ['expressionDays', '更新表达习惯', 'learnedAt'],
-  ['strategyDays', '整理接待策略', 'strategyAt'],
-  ['rebuildDays', '重新分析全部私聊', 'rebuiltAt']
-] as const
-
-function LearningOptions({ learning, history, busy, onSave }: {
-  learning: LearningStatus; history: boolean; busy: boolean; onSave: (value: LearningStatus['schedule']) => void
-}) {
-  const [value, setValue] = useState(learning.schedule)
-  const disabled = !learning.learnedAt || busy || (!history && !learning.schedule.enabled)
-  const changed = JSON.stringify(value) !== JSON.stringify(learning.schedule)
-  const valid = intervals.every(([key]) => Number.isInteger(value[key]) && value[key] >= 1 && value[key] <= 365)
-  return <form className="form-group" onSubmit={event => {
-    event.preventDefault()
-    if (changed && valid && !disabled && (history || !value.enabled)) onSave(value)
-  }}>
-    <div className="assistant-setting-line">
-      <label htmlFor="assistant-schedule">本账号定时学习</label>
-      <label className="switch">
-        <input id="assistant-schedule" type="checkbox" role="switch" className="switch-input" checked={value.enabled}
-          aria-label="本账号定时学习" disabled={disabled}
-          onChange={e => setValue({ ...(valid ? value : learning.schedule), enabled: e.target.checked })}/>
-        <span className="switch-slider"/>
-      </label>
-    </div>
-    <span className="form-hint">{!learning.learnedAt
-      ? '先在「我的客服画像」设置排除名单并完成首次本机学习。'
-      : !history ? '聊天历史已关闭，定时学习暂停。'
-        : '应用运行且解锁时，在本机分析本人已发文字，不调用模型。遵循排除名单，每段私聊只取最近 50 条消息。'}</span>
-    {value.enabled && history && <div className="learning-intervals">
-      {intervals.map(([key, label, timestamp]) => <label key={key}>
-        <span>{label}<small>上次于 {new Date(learning[timestamp]).toLocaleDateString('zh-CN')}</small></span>
-        每<input type="number" min={1} max={365} required step={1} aria-label={label + '间隔天数'} disabled={busy}
-          value={value[key] || ''} onChange={e => setValue({ ...value, [key]: Number(e.target.value) })}/>天
-      </label>)}
-      <span className="form-hint">间隔可设 1 至 365 天。整理策略时同步更新表达，重新分析时两项都会更新。</span>
-    </div>}
-    {!!learning.learnedAt && (history || changed) && <div className="assistant-setting-line">
-      <span className="form-hint">{changed ? '更改尚未保存' : '当前' + (learning.schedule.enabled ? '已开启' : '已关闭')}</span>
-      <button type="submit" className="btn btn-secondary btn-sm" disabled={disabled || !changed || !valid || (!history && value.enabled)}>保存学习设置</button>
-    </div>}
-  </form>
 }

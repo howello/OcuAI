@@ -32,12 +32,16 @@ export type QueuePerson = {
   since: number
   pinned: boolean
   preview: string
-  state: '待选择' | '排队中' | '生成中' | '已生成' | '有补充' | '待发送' | '生成失败'
+  state: '待选择' | '排队中' | '生成中' | '已生成' | '有补充' | '待发送' | '生成失败' | '已发送'
+  token?: string
+  delivery?: 'copy' | 'requested' | 'failed'
   pendingAt?: number
   overdue?: boolean
 }
-export type QueueAction = 'select' | 'next' | 'close' | 'pin' | 'refresh' | 'adopt'
+export type QueueAction = 'select' | 'next' | 'close' | 'pin' | 'refresh' | 'adopt' | 'finish'
+export type PhraseHit = { id: string; version: number; title: string; body: string; hits: string[] }
 export type QueueView = {
+  matches?: PhraseHit[]
   rows: QueuePerson[]
   selected?: string
   detail?: AssistantStatus

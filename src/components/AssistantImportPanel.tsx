@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, FileUp, Sparkles } from 'lucide-react'
 import {
-  consultationStages, importIdentity, importLimit, knowledgeKinds, type ClinicChange, type ClinicSettings,
+  consultationStages, importLimit, knowledgeKinds, type ClinicChange, type ClinicSettings,
   type ImportMode, type KnowledgeItem
 } from '../../shared/clinic'
-import { containsIdentifier } from '../../shared/assistantPrivacy'
+import { containsPrivateMaterial } from '../../shared/assistantPrivacy'
 import { KnowledgeQuestions } from './KnowledgeQuestions'
 import { questionProblem, variablePrice, pricePattern } from '../../shared/assistantKnowledge'
 import { importFormats, readImportFile } from '../utils/assistantImportFile'
@@ -12,16 +12,12 @@ import { importFormats, readImportFile } from '../utils/assistantImportFile'
 const api = window.electronAPI.assistant
 type Row = { item: KnowledgeItem; selected: boolean }
 
-function problem(item: KnowledgeItem, seen: Set<string>) {
+function problem(item: KnowledgeItem) {
   if (!item.title.trim() || !item.body.trim()) return '请补全标题和正文'
-  if (item.start && item.end && item.end < item.start) return '失效日期早于生效日期'
   const questionError = questionProblem(item)
   if (questionError) return questionError
   if (item.kind === '价格' && (!pricePattern.test(item.amount) || Number(item.amount) <= 0 || variablePrice(item.title + ' ' + item.body))) return '仅限明确的单一固定金额'
-  if ([item.title, item.keywords, item.body].some(containsIdentifier)) return '请移除个人标识'
-  const id = importIdentity(item)
-  if (seen.has(id)) return '与已有或勾选的条目重复'
-  seen.add(id)
+  if ([item.title, item.keywords, item.body].some(containsPrivateMaterial)) return '请移除个人标识'
   return ''
 }
 
@@ -40,8 +36,7 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
   const working = reading || !!progress || busy
   const ready = rows.length > 0
   const picked = rows.filter(r => r.selected)
-  const seen = new Set(data.knowledge.map(importIdentity))
-  const errors = rows.map(row => row.selected ? problem(row.item, seen) : '')
+  const errors = rows.map(row => row.selected ? problem(row.item) : '')
   useEffect(() => {
     const off = api.onImportProgress(({ part, total }) => setProgress(old => old ? '正在解析第 ' + part + ' / ' + total + ' 段…' : ''))
     return () => { ++request.current; off(); api.cancelImport() }
@@ -105,7 +100,7 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
       </div>
     </> : <>
       <div className="clinic-row">
-        <p>已选 {picked.length} / {rows.length} 条，跳过重复 {skipped} 条。如需补充问法，请编辑原条目。展开可编辑，保存后请逐条审核。</p>
+        <p>已选 {picked.length} / {rows.length} 条，跳过重复 {skipped} 条。可展开编辑。保存后自动查重，合并结果直接生效。</p>
         <button disabled={busy} onClick={() => setRows(rows.map(r => ({ ...r, selected: picked.length !== rows.length })))}>
           {picked.length === rows.length ? '全不选' : '全选'}</button>
       </div>
@@ -129,10 +124,6 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
               {!phrases && <KnowledgeQuestions item={item} update={patch => update(i, patch)}/>}
               {item.kind === '价格' && <label>金额（元）<input value={item.amount} onChange={e => update(i, { amount: e.target.value })}/></label>}
               <label>正文<textarea value={item.body} rows={4} maxLength={3000} onChange={e => update(i, { body: e.target.value })}/></label>
-              <div className="clinic-pair">
-                <label>生效日期<input type="date" value={item.start} onChange={e => update(i, { start: e.target.value })}/></label>
-                <label>失效日期<input type="date" value={item.end} onChange={e => update(i, { end: e.target.value })}/></label>
-              </div>
             </fieldset>
           </details>
         </div>)}
@@ -141,7 +132,7 @@ export function AssistantImportPanel({ mode, data, busy, close, save }: {
         <button disabled={busy} onClick={close}>放弃导入</button>
         <button className="assistant-primary" disabled={busy || !picked.length || errors.some(Boolean)} onClick={async () => {
           if (await save({ action: 'import', mode, items: picked.map(r => r.item) })) close()
-        }}>保存 {picked.length} 条草稿</button>
+        }}>保存 {picked.length} 条</button>
       </div>
     </>}
     {error && <p role="alert">{error}</p>}

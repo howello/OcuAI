@@ -4,6 +4,9 @@ import type { AssistantStatus } from '../../shared/assistant'
 import { following, type QueueAction, type QueueOptions, type QueuePerson, type QueueView } from '../../shared/assistantQueue'
 import type { QueueMark, QueueStore } from './assistantQueueStore'
 import type { PasteResult } from './assistantChatPaste'
+import type { PhraseHit } from '../../shared/assistantQueue'
+import type { KnowledgeItem } from '../../shared/clinic'
+import { workHistory } from './assistantWorkData'
 import type { Message } from './chatService'
 
 export type IncomingDraft = { person: ChatPerson; token: string; valid: () => boolean; manual?: boolean }
@@ -13,6 +16,7 @@ type Entry = QueueMark & {
   preview: string
   status?: AssistantStatus
   job?: AbortController
+  matches?: PhraseHit[]
   partial?: string
   replacement?: Ready
   changed?: boolean
@@ -21,18 +25,26 @@ type Entry = QueueMark & {
 }
 type Port = {
   account: () => string
+  phrases?: () => KnowledgeItem[]
   knownPeople?: (owner: string) => Map<string, ChatPerson> | undefined
   automatic: () => boolean
   autoExpand?: () => boolean
   incoming?: () => void
-  observed?: (key: string, token: string, event: 'shown' | 'copied' | 'requested', choices?: string[]) => void
-  sent?: (key: string, session: string, page: Message[]) => void
   options: () => QueueOptions
   store: QueueStore
   generate: (job: IncomingDraft, signal: AbortSignal, status: (s: AssistantStatus) => void, delta: (s: string) => void) => Promise<void>
   changed: (streaming?: boolean) => void
   copy: (text: string) => void
   paste?: (signal: AbortSignal, valid: () => boolean, choice: string, name: string, options: QueueOptions) => Promise<PasteResult>
+}
+
+const midnight = () => new Date().setHours(0, 0, 0, 0) / 1000
+export function matchPhrases(texts: string[], items: KnowledgeItem[]): PhraseHit[] {
+  return items.flatMap(({id, version, title, body, keywords, kind}) => {
+    if (kind !== '常用话术') return []
+    const hits = [...new Set(keywords.split(/[\s、,，;；|]+/).filter(k => k && texts.some(text => text.includes(k))))]
+    return hits.length ? [{id, version, title, body, hits}] : []
+  }).sort((a,b) => b.hits.length - a.hits.length)
 }
 
 const seconds = (value: number) => value > 1e12 ? Math.floor(value / 1000) : value
@@ -43,7 +55,7 @@ function inspect(messages: Message[], id: string) {
   const incoming = lastIncoming(rows, id)
   const fallbackToken = (m: Message) => accountKey(JSON.stringify([id, m.createTime, m.sortSeq, m.localId, m.isSend, m.localType]))
   const token = incoming?.token ?? fallbackToken(latest)
-  const media = latest.isSend === 0 && [3, 34, 43, 47, 49].includes(latest.localType)
+  const media = latest.isSend === 0 && latest.localType !== 1
   // 一个监听周期里可能同时出现客服发送与客户追问。此时按新一轮咨询排队。
   const answeredSince = (previous: string) => {
     for (const m of rows) {
@@ -66,8 +78,10 @@ export class AssistantInbox {
   private owner = ''
   private auto = false
   private expand = false
-  private get watching() { return this.auto || this.expand }
-  private recoverUnread = false
+  private day = midnight()
+  private sent = new Map<string, QueuePerson>()
+  private sentSessions = new Map<string,string>()
+  private ended = new Map<string, QueueMark>()
   private epoch = 0
   private since = 0
   private stamps = new Map<string, string>()
@@ -98,26 +112,26 @@ export class AssistantInbox {
     return !!this.owner && epoch === this.epoch && this.owner === this.port.account()
   }
 
-  async sync(recover = true) {
+  async sync() {
     const account = this.port.account()
     const auto = !!account && this.port.automatic()
     const expand = !!account && !!this.port.autoExpand?.()
     if (this.owner === account && this.auto === auto) {
-      if (this.expand === expand) return
       this.expand = expand
-      if (auto) return
+      return
     }
     this.stop()
     if (!account) return
     this.owner = account
     this.auto = auto
     this.expand = expand
-    this.recoverUnread = recover && auto
+    this.day = midnight()
     this.options = this.port.options()
     this.since = Math.floor(Date.now() / 1000)
-    if (!this.watching) return
-    if (auto && recover && this.options.restore) {
-      for (const row of this.port.store.load(account)) this.restored.set(row.key, row)
+    for (const row of this.port.store.load(account)) {
+      if (!this.options.restore) row.pinned = false
+      if (row.ended) this.ended.set(row.key, row)
+      else this.restored.set(row.key, row)
     }
     this.listen()
     await this.scan()
@@ -149,6 +163,9 @@ export class AssistantInbox {
     this.unsubscribe = undefined
     for (const entry of this.entries.values()) this.abort(entry)
     this.entries.clear()
+    this.sent.clear()
+    this.sentSessions.clear()
+    this.ended.clear()
     this.stamps.clear()
     this.restored.clear()
     this.skipped.clear()
@@ -195,25 +212,19 @@ export class AssistantInbox {
     this.skipped.delete(key)
     this.abort(entry)
     this.entries.delete(key)
-    if (!this.watching && !this.entries.size) {
-      clearInterval(this.polling)
-      this.polling = undefined
-      this.unsubscribe?.()
-      this.unsubscribe = undefined
-    }
+
   }
 
   private persist() {
-    if (!this.owner || !this.auto) return
+    if (!this.owner) return
     try {
-      this.port.store.write(this.owner, this.options.restore ? [...this.restored.values(), ...this.entries.values()] : [])
+      this.port.store.write(this.owner, [...this.ended.values(), ...this.restored.values(), ...this.entries.values()])
     } catch { this.notice = '队列保存失败，重启后可能无法恢复。' }
   }
 
   configure() {
     const old = this.options
     this.options = this.port.options()
-    if (!this.options.restore) this.restored.clear()
     if (!this.options.allowPin) for (const item of this.entries.values()) item.pinned = false
     if (this.delivery) this.delivery.abort()
     if (old.reminderMinutes !== this.options.reminderMinutes) {
@@ -256,12 +267,74 @@ export class AssistantInbox {
     this.toast.unref()
   }
 
+  sentToday() {
+    return this.valid() && this.day === midnight() ? [...this.sent.values()].filter(row => !this.entries.has(row.key)).sort((a,b)=>b.since-a.since) : []
+  }
+
+  async today(key:string) {
+    const session = this.sentSessions.get(key)
+    const epoch = this.epoch
+    const valid = ()=> this.valid(epoch) && this.day===midnight() && session===this.sentSessions.get(key)
+    if (!session || !valid()) return []
+    const {messages} = await workHistory(this.chats,session,this.day,Math.floor(Date.now()/1000),valid)
+    return valid() ? conversationRows(messages,session).reverse().map(m=>({
+      time:seconds(m.createTime),speaker:m.isSend===1?'我':'对方',text:m.localType===1 ? m.parsedContent : '[非文字消息]'
+    })) : []
+  }
+
+  finish(key: string, token: string) {
+    const row = this.entries.get(key)
+    if (!this.valid() || this.delivery || !row || token !== row.token) return
+    this.ended.set(key, { key, token, since: row.since, pinned: false, ended: true })
+    this.remove(key)
+    this.commit()
+  }
+
+  refreshMatches() {
+    for (const item of this.entries.values()) item.matches = undefined
+    this.loadMatches()
+  }
+
+  private loadMatches() {
+    const row = this.selected && this.entries.get(this.selected)
+    if (!row || row.pendingAt || row.matches || !this.port.phrases) return
+    const matches: PhraseHit[] = row.matches = []
+    const current = () => this.valid() && this.entries.get(row.key) === row && row.matches === matches
+    void this.readIncoming(row.person.sessionId, current).then(texts => {
+      if (!current()) return
+      row.matches = matchPhrases(texts, this.port.phrases!())
+      if (this.selected === row.key) this.port.changed(true)
+    }).catch(() => {
+      if (current()) { row.matches = undefined; this.message('匹配话术失败，请重新选择咨询者。'); this.port.changed(true) }
+    })
+  }
+
+  private async readIncoming(session: string, current: () => boolean) {
+    const texts: string[] = []
+    let answered = false
+    for (let offset = 0; current();) {
+      const page = this.chats.getMessagesByOffsetStable ? await this.chats.getMessagesByOffsetStable(session,offset,200)
+        : await this.chats.getLatestMessages(session,200)
+      if (!page.success || !page.messages) throw new Error('读取失败')
+      for (const m of conversationRows(page.messages,session)) {
+        if (m.isSend === 1) answered = true
+        if (answered && seconds(m.createTime) < this.day) return texts
+        if (m.isSend === 0 && m.localType === 1 && m.parsedContent) texts.push(m.parsedContent)
+      }
+      if (!this.chats.getMessagesByOffsetStable || !('hasMore' in page && page.hasMore) || !page.messages.length) break
+      const next = page.nextOffset ?? offset+page.messages.length
+      if (next<=offset) throw new Error('历史记录分页停滞')
+      offset = next
+    }
+    return texts
+  }
+
   view(): QueueView {
     if (!this.valid()) return { rows: [], options: this.port.options() }
     const selected = this.selected && this.entries.get(this.selected)
     const directory = this.entries.size ? this.port.knownPeople?.(this.owner) : undefined
     const rows = this.ordered().map<QueuePerson>(item => ({
-      key: item.key, name: directory?.get(item.key)?.name || item.person.name, hint: directory?.get(item.key)?.hint ?? item.person.hint,
+      key: item.key, token: item.token, delivery: item.delivery, name: directory?.get(item.key)?.name || item.person.name, hint: directory?.get(item.key)?.hint ?? item.person.hint,
       since: item.since, pendingAt: item.pendingAt, overdue: item.reminded, pinned: item.pinned, preview: item.preview,
       state: item.pendingAt ? '待发送' : item.changed ? '有补充' : item.status?.state === 'ready' ? '已生成'
         : item.job ? '生成中' : item.status?.state === 'error' ? '生成失败' : this.auto ? '排队中' : '待选择'
@@ -272,7 +345,7 @@ export class AssistantInbox {
         || { source: 'selected' as const, name: selected.person.name, hasMemory: false }
       detail = this.delivery ? { state: 'pasting', target } : { state: 'done', target, choice: '', delivery: 'requested' }
     }
-    return { rows, selected: this.selected, detail, partial: selected ? selected.partial : undefined,
+    return { rows, matches: selected && !selected.pendingAt ? selected.matches : undefined, selected: this.selected, detail, partial: selected ? selected.partial : undefined,
       replacement: !!(selected && selected.replacement), notice: this.notice, options: this.options }
   }
 
@@ -285,8 +358,9 @@ export class AssistantInbox {
 
   private pump() {
     if (!this.valid()) return
+    this.loadMatches()
     const capacity = this.options.prefetch
-    const ordered = this.ordered().filter(item => !item.pendingAt && item.status?.state !== 'error')
+    const ordered = this.ordered().filter(item => !item.pendingAt)
     const priority = ordered.find(row => row.key === this.selected && (this.auto || row.manual))
     const head = this.auto ? ordered.slice(0, capacity) : ordered.filter(row => row.manual && row.job)
     const desired = [...new Set(priority ? [priority, ...head] : head)]
@@ -359,7 +433,7 @@ export class AssistantInbox {
     this.abort(row)
     row.status = row.replacement = undefined
     row.changed = false
-    if (!this.auto && !row.pendingAt) this.remove(key)
+    row.manual = false
     this.commit()
   }
 
@@ -411,6 +485,7 @@ export class AssistantInbox {
       return
     }
     if (!this.entries.has(key)) {
+      this.ended.delete(key)
       this.entries.set(key, { key, person, token: turn.token, manual: true, pinned: false,
         preview: turn.preview, since: turn.incoming ? turn.first : Math.floor(Date.now() / 1000) })
     }
@@ -419,30 +494,29 @@ export class AssistantInbox {
     this.action('select', key)
   }
 
-  displayed(key: string, requestId: number) {
-    const item = this.entries.get(key)
-    if (!this.valid() || key !== this.selected || item?.pendingAt || item?.status?.state !== 'ready' ||
-      item.status.requestId !== requestId) return
-    this.port.observed?.(key, item.token, 'shown', item.status.choices)
-  }
-
-  async copyChoice(requestId: number, index: number, paste: boolean) {
+  async copyChoice(requestId: number, index: number, paste: boolean, phrase?: {key: string; token: string; id: string; version: number}) {
     if (!this.valid() || this.auto !== this.port.automatic() || this.delivery || Date.now() < this.blockedUntil) return
     const item = this.selected && this.entries.get(this.selected)
-    if (!item || item.pendingAt || item.status?.state !== 'ready' || item.status.requestId !== requestId
-      || !Number.isInteger(index) || index < 0 || index >= item.status.choices.length) return
+    if (!item || item.pendingAt) return
     const ready = item.status
+    const match = phrase && phrase.key === item.key && phrase.token === item.token &&
+      item.matches?.find(m => m.id === phrase.id && m.version === phrase.version)
+    const choice = phrase ? match && match.body : ready?.state === 'ready' && ready.requestId === requestId &&
+      Number.isInteger(index) && ready.choices[index]
+    if (!choice) return
     const epoch = this.epoch
     const delivery = this.delivery = new AbortController()
     const options = this.options
+    const order = options.autoNext ? this.ordered().filter(r=>!r.pendingAt).map(r=>r.key) : undefined
+    let next: string | undefined
     const current = () => this.valid(epoch) && this.delivery === delivery && !delivery.signal.aborted &&
-      this.selected === item.key && this.entries.get(item.key) === item && item.status === ready
+      this.selected === item.key && this.entries.get(item.key) === item && (phrase ? item.token === phrase.token : item.status === ready)
     try {
       // 同人继续提问允许沿用旧候选。已自行发送、会话失效或无法复核则不触碰剪贴板。
       const page = await this.chats.getLatestMessages(item.person.sessionId, 20)
       if (!current()) return
       const turn = page.success && inspect(page.messages || [], item.person.sessionId)
-      if (!turn || (turn.token !== item.token && ((!turn.incoming && !turn.media) || turn.answeredSince(item.token)))) {
+      if (!turn || (turn.token !== item.token && (phrase || (!turn.incoming && !turn.media) || turn.answeredSince(item.token)))) {
         this.message('会话已变化或暂时无法核对，请刷新。')
         if (turn) this.receive(item.person, turn)
         return
@@ -454,14 +528,24 @@ export class AssistantInbox {
         item.preview = turn.preview
         item.replacement = undefined
       }
-      const choice = ready.choices[index]
+      if (phrase && !this.port.phrases?.().some(p=>p.id === phrase.id && p.version === phrase.version && p.body === choice)) {
+        this.refreshMatches()
+        this.message('话术已变化，请重新选择。')
+        return
+      }
       this.port.copy(choice)
-      this.port.observed?.(item.key, item.token, 'copied')
+      this.abort(item)
+      item.pendingAt = Date.now()
+      item.delivery = 'copy'
+      item.pinned = item.changed = item.reminded = false
+      item.replacement = undefined
+      this.persist()
       if (!paste || !options.autoPaste || options.draft === 'copy' || !this.port.paste) {
         this.message('已复制，请在微信中核对后发送。')
         return
       }
-      this.port.changed(true)
+      item.delivery = 'failed'
+      this.port.changed()
       let result: PasteResult = 'manual'
       try {
         const directory = await fetchPicker(this.chats, this.owner, delivery.signal)
@@ -481,21 +565,17 @@ export class AssistantInbox {
           : typeof result === 'string' ? '已复制，请手动粘贴。' : result.reason + '，请手动粘贴。')
         return
       }
-      this.abort(item)
-      const next = this.next(item.key)
-      this.port.observed?.(item.key, item.token, 'requested')
-      item.pendingAt = Date.now()
-      item.pinned = false
-      item.changed = false
-      item.reminded = false
-      item.replacement = undefined
-      if (options.autoNext) this.selected = this.auto || (next && this.entries.get(next)?.status) ? next : undefined
-      this.blockedUntil = Date.now() + 450
+      item.delivery = 'requested'
+      if (options.autoNext && order) next = following(order,item.key,this.skipped)
       this.message(item.person.name + ' · 已请求粘贴，请核对并发送。')
     } catch {
       if (current()) this.message('无法核对会话或写入剪贴板，请重试。')
     } finally {
       if (this.delivery === delivery) {
+        if (item.pendingAt && this.entries.get(item.key) === item) {
+          if (item.delivery === 'requested' && options.autoNext) this.selected = this.auto || (next && this.entries.get(next)?.status) ? next : undefined
+          this.blockedUntil = Date.now() + 450
+        }
         this.delivery = undefined
         this.commit()
       }
@@ -504,6 +584,8 @@ export class AssistantInbox {
 
   private receive(person: ChatPerson, turn: NonNullable<ReturnType<typeof inspect>>) {
     const key = person.key
+    if (this.ended.get(key)?.token === turn.token) return false
+    this.ended.delete(key)
     const cached = this.restored.get(key)
     this.restored.delete(key)
     let existing = this.entries.get(key)
@@ -511,30 +593,29 @@ export class AssistantInbox {
     if (previous?.token === turn.token && existing) return false
     if (previous && previous.token !== turn.token && turn.answeredSince(previous.token)) {
       this.remove(key)
-      if (!this.watching || !turn.incoming) return true
+      if (!turn.incoming && !turn.media) return true
       existing = previous = undefined
     }
-    if (!turn.incoming && !(turn.media && previous) && (!previous?.manual || previous.token !== turn.token || !previous.pendingAt)) {
+    if (!turn.incoming && !turn.media && (!previous?.manual || previous.token !== turn.token || !previous.pendingAt)) {
       this.remove(key)
       return !!previous
     }
-    if (!previous && !this.watching) return false
     if (existing && this.selected === key) this.delivery?.abort()
     const same = previous?.token === turn.token
     const row: Entry = existing ?? { key, person, since: previous?.since ?? turn.first, token: turn.token,
       preview: turn.preview, pinned: !!previous?.pinned && this.options.allowPin,
-      pendingAt: same ? previous?.pendingAt : undefined, manual: false }
+      delivery: same ? previous?.delivery : undefined, pendingAt: same ? previous?.pendingAt : undefined, manual: false }
     this.abort(row)
     if (!same) {
       row.manual = false
+      row.matches = row.delivery = undefined
       row.pendingAt = undefined
       row.reminded = false
       row.replacement = undefined
       row.backgroundFailed = false
       row.changed = row.status?.state === 'ready' && (turn.media || !this.auto || this.options.update !== 'auto')
       if (turn.media) row.backgroundFailed = true
-      if (!row.changed) row.status = turn.media ? { state: 'error', message: turn.preview } : (this.auto || (this.expand && this.selected !== key)) ? undefined :
-        { state: 'error', message: '客户有新消息，请手动重新生成。' }
+      if (!row.changed) row.status = turn.media ? { state: 'error', message: turn.preview } : undefined
     }
     row.person = person
     row.token = turn.token
@@ -548,15 +629,22 @@ export class AssistantInbox {
     const valid = () => this.valid(epoch)
     if (!valid() || this.auto !== this.port.automatic()) { if (this.owner) void this.sync(); return }
     if (this.scanning) { this.changed(); return }
-    if (!this.watching && !this.entries.size) return
     this.scanning = true
     let dirty = false, notify = false
     try {
       const result = await assistantSessions(this.chats)
       if (!valid() || !result.success || !result.sessions) return
-      const tracking = new Set([...this.entries.values()].map(row => row.person.sessionId))
-      const sessions = result.sessions.filter(s => tracking.has(s.username) || this.watching &&
-        (this.restored.size > 0 || seconds(s.lastTimestamp) >= this.since || (this.recoverUnread && this.options.restore && s.unreadCount > 0)))
+      const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400
+      if (this.day !== midnight()) {
+        this.day = midnight()
+        this.sent.clear()
+        this.sentSessions.clear()
+        this.stamps.clear()
+        this.refreshMatches()
+        dirty = true
+      }
+      const sessions = result.sessions.filter(s => seconds(s.lastTimestamp) >= cutoff ||
+        this.entries.get(accountKey(this.owner + '\0' + s.username))?.manual)
       const byId = new Map(sessions.map(s => [s.username, s]))
       // 会话表按最后一条消息排序。同秒首次来信按本批原始顺序打破平局。
       const index = new Map(sessions.map((row, i) => [row.username, i]))
@@ -564,6 +652,9 @@ export class AssistantInbox {
       const live = new Set(people.map(person => person.key))
       for (const key of [...this.entries.keys(), ...this.restored.keys()]) {
         if (!live.has(key)) { this.remove(key); dirty = true }
+      }
+      for (const map of [this.ended, this.sent, this.sentSessions]) for (const key of map.keys()) {
+        if (!live.has(key)) { map.delete(key); dirty = true }
       }
       const stamps = new Map<string, string>()
       for (const person of people) {
@@ -574,18 +665,34 @@ export class AssistantInbox {
         const original = this.entries.get(key)
         const token = original?.token
         const saved = this.restored.has(key)
-        const unread = this.recoverUnread && this.options.restore && s.unreadCount > 0
-        if (!original && !saved && !unread && (!this.watching || time < this.since)) continue
-        if (!saved && (this.stamps.get(key) === stamp || (!original && !unread && time <= this.since && !this.stamps.size && !this.initialized))) {
+        if (!saved && this.stamps.get(key) === stamp) {
           stamps.set(key, stamp)
           continue
         }
         if (!valid()) return
-        const page = await this.chats.getLatestMessages(sessionId, Math.max(20, Math.min(s.unreadCount || 0, 100))).catch(() => null)
+        const limit = Math.max(20, Math.min(s.unreadCount || 0, 100))
+        const page = await this.chats.getLatestMessages(sessionId,limit).catch(() => null)
         if (!valid()) return
         if (original !== this.entries.get(key) || token !== original?.token) continue
         if (!page?.success || !page.messages?.some(m => seconds(m.createTime) >= time)) continue
-        if (original && page.messages.some(m => m.isSend === 1)) this.port.sent?.(key, sessionId, page.messages)
+        const rows = conversationRows(page.messages,sessionId)
+        let latest = rows.find(m=>m.isSend===1 && seconds(m.createTime)>=this.day)
+        // 后续连续来信可能把当天的实发记录挤出最近一页。
+        if (!latest && page.messages.length>=limit && rows.length && seconds(rows.at(-1)!.createTime)>=this.day) {
+          try {
+            const more = await workHistory(this.chats,sessionId,this.day,Math.floor(Date.now()/1000),valid)
+            latest = conversationRows(more.messages,sessionId).find(m=>m.isSend===1)
+          } catch { continue }
+          if (!valid()) return
+          if (original !== this.entries.get(key) || token !== original?.token) continue
+        }
+        if (latest) {
+          this.sentSessions.set(key,sessionId)
+          this.sent.set(key,{key,name:person.name,hint:person.hint,since:seconds(latest.createTime),
+            pinned:false,state:'已发送',preview:latest.localType===1 ? latest.parsedContent?.slice(0,120) || '' : '非文字消息'})
+          dirty = true
+        }
+        else if (this.sent.delete(key)) { this.sentSessions.delete(key); dirty = true }
         const turn = inspect(page.messages, sessionId)
         stamps.set(key, stamp)
         if (turn && this.receive(person, turn)) {

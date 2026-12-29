@@ -10,6 +10,17 @@ type CloseConfirmPayload = {
 // 暴露给渲染进程的 API
 contextBridge.exposeInMainWorld('electronAPI', {
   assistant: {
+    receptionStats: (scope, from, to, force) => ipcRenderer.invoke('assistant:receptionStats', scope, from, to, force),
+    advancedMenus: code => ipcRenderer.invoke('assistant:advancedMenus', code),
+    onMenusChange: callback => {
+      const listener = (_event: unknown, value: boolean) => callback(value)
+      ipcRenderer.on('assistant:menus', listener)
+      return () => ipcRenderer.removeListener('assistant:menus', listener)
+    },
+    today: (scope,key) => ipcRenderer.invoke('assistant:today',scope,key),
+    finishRound: (scope, key, token) => ipcRenderer.invoke('assistant:finishRound', scope, key, token),
+    generateProfile: (scope, key) => ipcRenderer.invoke('assistant:generateProfile', scope, key),
+    cancelProfile: scope => ipcRenderer.invoke('assistant:cancelProfile', scope),
     open: () => ipcRenderer.invoke('assistant:open'),
     getState: () => ipcRenderer.invoke('assistant:getState'),
     setRecentCount: count => ipcRenderer.invoke('assistant:setRecentCount', count),
@@ -24,7 +35,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('assistant:importProgress', listener)
       return () => ipcRenderer.removeListener('assistant:importProgress', listener)
     },
-    getLearningSamples: (scope, key) => ipcRenderer.invoke('assistant:getLearningSamples', scope, key),
     copyPhrase: (scope, request) => ipcRenderer.invoke('assistant:copyPhrase', scope, request),
     changeClinic: (scope, revision, change) => ipcRenderer.invoke('assistant:changeClinic', scope, revision, change),
     getPeople: scope => ipcRenderer.invoke('assistant:getPeople', scope),
@@ -631,14 +641,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('biz:listMessages', username, account, limit, offset),
     listPayRecords: (account?: string, limit?: number, offset?: number) =>
         ipcRenderer.invoke('biz:listPayRecords', account, limit, offset)
-  },
-
-
-  // 数据收集
-  cloud: {
-    init: () => ipcRenderer.invoke('cloud:init'),
-    recordPage: (pageName: string) => ipcRenderer.invoke('cloud:recordPage', pageName),
-    getLogs: () => ipcRenderer.invoke('cloud:getLogs')
   },
 
   // HTTP API 服务

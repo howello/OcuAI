@@ -27,7 +27,6 @@ export type KnowledgeItem = {
   example?: ClinicExample
   stage?: ConsultationStage | ''
 }
-export type ClinicAccess = { restricted: boolean; canManage: boolean }
 export type ImportMode = 'knowledge' | 'phrases'
 export type ImportResult = { items: KnowledgeItem[]; duplicates: number } | { error: string }
 export const importLimit = 60000
@@ -41,20 +40,34 @@ export type PhraseCopy = { id: string; version: number; revision: number }
 export const defaultSchedule = { enabled: false, expressionDays: 1, strategyDays: 7, rebuildDays: 30 }
 export type LearningSchedule = typeof defaultSchedule
 export type LearningStatus = {
-  revision: number; learnedAt: number; strategyAt: number; rebuiltAt: number; schedule: LearningSchedule
+  revision: number; learnedAt: number
 }
 export type LearningChoice = 'prefer' | 'ignore' | 'auto'
 export type LearningSample = {
   token: string; time: number; text: string; stage?: ConsultationStage; choice: LearningChoice
 }
 export type AgentPreferences = { tone: string; habits: string; avoid: string; excluded: string[] }
+export const defaultPreferences = {
+  tone: '称呼对方为“您”，语气亲切、平和。用简短的日常用语解释专业术语。',
+  habits: [
+    '先回答对方最关心的问题，再补充必要说明。',
+    '一次只追问一个问题，已经说过的信息不重复询问。',
+    '对方有顾虑时，先回应顾虑，再解释下一步。',
+    '提出预约建议前，先确认对方的意愿和时间。'
+  ].join('\n'),
+  avoid: [
+    '不使用“绝对安全”“保证恢复”等承诺。',
+    '不催促预约，不用限时优惠制造紧迫感。',
+    '不替医生作诊断，不猜测检查结果。'
+  ].join('\n')
+} satisfies Omit<AgentPreferences, 'excluded'>
 export type StyleStats = { count: number; chars: number; question: number; formal: number; emoji: number
   friendly: number; paragraph: number; invite: number; reassure: number; follow: number }
 export type StageStats = Pick<StyleStats, 'count' | 'question' | 'invite' | 'reassure' | 'follow'>
+export type QuoteConflict = { id: string; target: string; proposal: KnowledgeItem }
 export type ClinicSettings = LearningStatus & {
-  access: ClinicAccess
+  conflicts: QuoteConflict[]
   learnedStyle?: import('./assistantWork').LearnedStyle
-  review?: { legacy: string[]; duplicates: string[]; priceConflicts: string[] }
   scope: string; knowledge: KnowledgeItem[]; preferences: AgentPreferences
   stats: StyleStats; preferred: StyleStats; byStage: Record<string, StageStats>; sampled: number
 }
@@ -62,16 +75,11 @@ export type ClinicChange =
   | { action: 'import'; mode: ImportMode; items: KnowledgeItem[] }
   | { action: 'autoDraft' | 'autoExpand'; enabled: boolean }
   | { action: 'save'; item: KnowledgeItem }
-  | { action: 'delete'; id: string }
+  | { action: 'delete'; ids: string[] }
+  | { action: 'resolve'; id: string; overwrite: boolean }
   | { action: 'style'; preferences: AgentPreferences }
-  | { action: 'schedule'; schedule: LearningSchedule }
-  | { action: 'access'; restricted: boolean }
-  | { action: 'clearFeedback'; key: string }
-  | { action: 'feedback'; key: string; token: string; choice: LearningChoice }
-  | { action: 'learn' | 'resetStyle' }
 
 export type Person = { key: string; name: string; last: number; hint?: string; active?: boolean }
-export type PriceNotice = { history: string; current: string; reason: string }
 export const consultationStages = [
   '初次咨询', '了解需求', '术式咨询', '费用咨询', '顾虑解答', '意向确认', '预约咨询',
   '已预约', '检查安排', '已检查', '术前准备', '术后服务', '复查安排', '暂停跟进'

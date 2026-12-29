@@ -26,6 +26,11 @@ export function containsIdentifier(value: string) {
   return maskIdentifiers(value).includes(marker)
 }
 
+// 资料可填写明确标注的公开院址，聊天记录和模型出站仍使用完整遮盖规则。
+export function containsPrivateMaterial(value:string) {
+  return containsIdentifier(value.replace(/(医院|来院|院区|门诊)地址[：:]/g,'$1位置 '))
+}
+
 // 两类请求共用同一出口，逐个处理字符串，避免跨字段替换破坏 JSON。
 export function maskModelContext(context: string) {
   if (!context) return ''
