@@ -1,7 +1,7 @@
+import { promptFor } from '../prompts/catalog'
 import https from 'https'
 import http from 'http'
 import { URL } from 'url'
-import groupSummaryPrompt from '../../shared/groupSummaryPrompt.json'
 import { ConfigService } from './config'
 import { chatService, type Message } from './chatService'
 import { wcdbService } from './wcdbService'
@@ -22,7 +22,6 @@ const MIN_SUMMARY_MESSAGES = 5
 const MAX_MANUAL_RANGE_SECONDS = 48 * 60 * 60
 const MAX_MESSAGES_PER_SUMMARY = 3000
 const SUMMARY_CURSOR_BATCH_SIZE = 360
-const DEFAULT_GROUP_SUMMARY_SYSTEM_PROMPT = String(groupSummaryPrompt.defaultSystemPrompt || '').trim()
 const SUMMARY_CONFIG_KEYS = new Set([
   'aiGroupSummaryEnabled',
   'aiGroupSummaryIntervalHours',
@@ -667,8 +666,7 @@ class GroupSummaryService {
         }
       }
 
-      const customPrompt = String(this.config.get('aiGroupSummarySystemPrompt') || '').trim()
-      const systemPrompt = customPrompt || DEFAULT_GROUP_SUMMARY_SYSTEM_PROMPT
+      const systemPrompt = promptFor(this.config, 'group')
       const userPrompt = `群聊：${params.displayName}
 总结时段：${formatTimestamp(params.periodStart)} 至 ${formatTimestamp(params.periodEnd)}
 消息数量：${readableMessages.length}
@@ -676,7 +674,7 @@ class GroupSummaryService {
 群聊记录：
 ${transcript}
 
-请只输出指定 JSON。`
+${promptFor(this.config, 'groupTask')}`
       const endpoint = buildApiUrl(apiBaseUrl, '/chat/completions')
       const requestMessages = [
         { role: 'system', content: systemPrompt },

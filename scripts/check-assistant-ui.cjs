@@ -7,6 +7,9 @@ async function render(dir) {
   app.setPath('userData',dir)
   app.disableHardwareAcceleration()
   await app.whenReady()
+  const db=new (require('node:sqlite').DatabaseSync)(join(dir,'check.sqlite'))
+  db.exec("CREATE TABLE test (id TEXT PRIMARY KEY)")
+  db.close()
   const win = new BrowserWindow({show:false,width:1028,height:528,useContentSize:true,frame:false,
     webPreferences:{sandbox:true,contextIsolation:true,backgroundThrottling:false,spellcheck:false}})
   try {
@@ -74,6 +77,22 @@ async function render(dir) {
     await run("showPanel('settings')")
     await wait('.work-planner')
     if(await run("document.querySelectorAll('.work-card').length")!==4)throw new Error('schedules')
+    await run("showPanel('prompts')")
+    await wait('#prompt-text')
+    const promptValue = () => run("document.querySelector('#prompt-text').value")
+    if(await promptValue()!=='原内容') throw new Error('custom prompt loading')
+    await run("document.querySelector('.prompt-actions button').click()")
+    if(await promptValue()!=='默认值') throw new Error('reset preview')
+    await run("document.querySelector('.prompt-actions .btn-primary').click()")
+    await wait('.prompt-actions .btn-primary:disabled')
+    await run("document.querySelectorAll('.prompt-workspace nav button')[1].click()")
+    if(await promptValue()!=='档案测试') throw new Error('prompt navigation')
+    await run("document.querySelector('.prompt-workspace nav button').click()")
+    if(await promptValue()!=='默认值') throw new Error('prompt save')
+    win.setContentSize(430,660)
+    await new Promise(resolve=>setTimeout(resolve,120))
+    if(await run("document.querySelector('.prompt-workspace').scrollWidth > innerWidth")) throw new Error('prompt width')
+    win.setContentSize(1100,800)
     await run("showPanel('about')")
     await wait('.about-logo')
     if(await run("/微信聊天记录分析工具|原项目官网|原项目仓库|ChatLab|用户协议|匿名数据收集/.test(document.querySelector('.about-tab').innerText)")) throw new Error('obsolete about text')
@@ -92,7 +111,7 @@ async function render(dir) {
     if(await run("!!document.querySelector('#admin-password').value")) throw new Error('password remained after failure')
     await submit()
     await wait('dialog.admin-password:not([open])')
-    console.log('PASS · floating layouts, pagination, deletion selection, profile header, preference defaults, learning, schedules and ten-click admin dialog')
+    console.log('PASS · floating layouts, pagination, deletion selection, profile header, preference defaults, learning, schedules, SQLite, prompt editor and ten-click admin dialog')
     app.exit(0)
   } catch(e) { console.error(e.message);app.exit(1) }
 }
@@ -120,6 +139,8 @@ if (process.versions.electron) {
           assistantFloating:{getQueue:async()=>queue,onQueue:sub,onStream:sub,onSide:cb=>{window.switchSide=cb;return sub()},
             onStatus:cb=>{cb({state:'picker',query:'',history:true,people:[]});return sub()},cancel:()=>{}},
           assistant:{work:async()=>view,getPeople:async()=>[{key:'demo',name:'示例',hint:'同名'}],
+            prompts:async()=>[{id:'reply',group:'接待',label:'生成回复',text:'原内容',defaultText:'默认值'},{id:'summary',group:'接待',label:'档案',text:'档案测试',defaultText:'档案测试'}],
+            savePrompt:async edit=>({id:edit.id,group:'接待',label:'生成回复',text:edit.text,defaultText:'默认值'}),
             getProfile:async()=>({summary:'模拟档案',locked:[],fields:{},events:[]}),
             advancedMenus:async code=>code==='test'&&++attempts===2,
             getClinic:async()=>({scope:'demo',conflicts:[],knowledge:[
@@ -129,17 +150,18 @@ if (process.versions.electron) {
         }
         const Floating=require('./src/pages/AssistantFloatingPage').default
         const {ClinicPanel}=require('./src/components/ClinicPanel')
+        const {PromptSettings}=require('./src/components/PromptSettings')
         const {AboutSettings}=require('./src/components/AboutSettings')
         const {AssistantWorkPanel}=require('./src/components/AssistantWorkPanel')
         const root=createRoot(document.querySelector('#root'))
-        window.showPanel=mode=>root.render(mode==='about'?<AboutSettings version="1.2.3" advanced={false}/>:
+        window.showPanel=mode=>root.render(mode==='prompts'?<PromptSettings/>:mode==='about'?<AboutSettings version="1.2.3" advanced={false}/>:
           <section className="assistant-panel" key={mode} data-mode={mode}>{['phrases','knowledge','profile'].includes(mode)?
             <ClinicPanel section={mode} state={state}/>:<AssistantWorkPanel mode={mode} state={state}/>}</section>)
         root.render(<Floating/>)
       `},
       bundle:true,write:false,platform:'browser',jsx:'automatic',loader:{'.scss':'empty'},define:{'process.env.NODE_ENV':'"production"'}
     }).outputFiles[0].text
-    const css=['pages/AssistantFloatingPage','components/AssistantPanel','components/ClinicPanel','components/AssistantWorkPanel','components/CustomerProfilePanel','components/AboutSettings']
+    const css=['pages/AssistantFloatingPage','components/AssistantPanel','components/ClinicPanel','components/AssistantWorkPanel','components/CustomerProfilePanel','components/AboutSettings','components/PromptSettings']
       .map(name=>require('sass').compile('src/'+name+'.scss').css).join('\n')
     fs.writeFileSync(join(dir,'index.html'),`<!doctype html><html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'"><style>html,body,#root{margin:0;height:100%}*{box-sizing:border-box}${css}</style><div id="root"></div><script src="./fixture.js"></script></html>`)
     fs.writeFileSync(join(dir,'fixture.js'),code)

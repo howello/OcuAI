@@ -99,6 +99,7 @@ interface ConfigSchema {
   assistantFloatingY?: number
   assistantPanelX?: number
   assistantPanelY?: number
+  assistantPrompts: Record<string,string>
   assistantUseChatHistory: boolean
   assistantRecentCount: number
   assistantQueueOptions: QueueOptions
@@ -259,6 +260,7 @@ export class ConfigService {
       exportWriteLayout: 'A',
       exportAutomationTaskMap: {},
       assistantFloatingEnabled: true,
+      assistantPrompts: {},
       assistantUseChatHistory: false,
       assistantRecentCount: 10,
       assistantQueueOptions: queueOptions(),

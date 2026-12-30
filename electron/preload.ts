@@ -11,6 +11,8 @@ type CloseConfirmPayload = {
 contextBridge.exposeInMainWorld('electronAPI', {
   assistant: {
     receptionStats: (scope, from, to, force) => ipcRenderer.invoke('assistant:receptionStats', scope, from, to, force),
+    prompts: () => ipcRenderer.invoke('assistant:prompts'),
+    savePrompt: edit => ipcRenderer.invoke('assistant:savePrompt',edit),
     advancedMenus: code => ipcRenderer.invoke('assistant:advancedMenus', code),
     onMenusChange: callback => {
       const listener = (_event: unknown, value: boolean) => callback(value)

@@ -10,7 +10,9 @@ import { accountKey, fetchPeople, publicPerson, type AssistantChats, type ChatPr
 import { AssistantClinic } from './services/assistantClinic'
 import type { ClinicChange, ImportMode, PhraseCopy, ProfileEdit } from '../shared/clinic'
 import { AssistantImport } from './services/assistantImport'
-import { AssistantInbox } from './services/assistantInbox'
+import { promptList, savePrompt } from './prompts/catalog'
+import type { PromptEdit } from '../shared/assistantPrompts'
+import { AssistantReception } from './services/assistantReception'
 import { AssistantPhrases } from './services/assistantPhrases'
 import { AssistantReplyService } from './services/assistantReplyService'
 import { parseResult } from './services/assistantWorkTasks'
@@ -38,7 +40,6 @@ interface AssistantOptions {
 export function registerAssistant({ icon, config, chats, mainWindow, onboardingWindow, navigateMain, copy, probe, memoryStore, clinicStore }: AssistantOptions) {
   const refresh = () => {
     replies.syncContacts(!!floating.win?.isVisible())
-    void inbox.sync()
     notifyMain()
   }
   const floating = new FloatingWindow(config, hideFloating, refresh, () => { replies.syncContacts(false); replies.cancel() }, icon, () => { replies.cancel() })
@@ -63,7 +64,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     delta: text => floating.win?.webContents.send('assistant:stream', text),
     status: status => {
       floatingState = status.state
-      if (status.state === 'idle') inbox.action('close')
+      if (status.state === 'idle') inbox.detach()
       publish(true)
       floating.win?.webContents.send('assistant:status', status)
     }
@@ -96,24 +97,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   }, () => floatingState === 'generating' || inbox.view().rows.some(row => row.state === '生成中'))
   const options = () => queueOptions(config.get('assistantQueueOptions'))
   const store = queueStore(join(app.getPath('userData'), 'assistant-queue'))
-  const inbox: AssistantInbox = new AssistantInbox(chats, {
-    account: () => replies.unlocked && replies.useChatHistory ? account() : '',
-    phrases: () => clinic.snapshot(account()).knowledge.filter(k=>k.kind === '常用话术'),
-    autoExpand: () => clinic.autoExpandEnabled(account()),
-    incoming: () => {
-      // 已显示的球原地展开，不调用 show/focus，也不改变当前接待对象。
-      if (floatingState === 'idle' && floating.win?.isVisible() && replies.unlocked && replies.useChatHistory) {
-        void replies.openContacts(false, true)
-      }
-    },
-    automatic: () => {
-      if (!clinic.autoDraftEnabled(account())) return false
-      const model = readAssistantModel(config)
-      return !!(model.apiBaseUrl && model.apiKey)
-    },
-    generate: (job, signal, status, delta) => replies.draft(job, signal, status, delta),
-    options, store, changed: publish, copy: writeText,
-    knownPeople: owner => replies.knownPeople(owner),
+  const reception = new AssistantReception(chats, config, clinic, replies, {
+    store, copy: writeText,
     // 隔离测试使用内存剪贴板。实际操作期间让出浮窗遮挡的微信区域，恢复时不抢焦点。
     paste: copy ? undefined : async (...args) => {
       const win = floating.win
@@ -127,6 +112,16 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
           win.setOpacity(1)
           win.setIgnoreMouseEvents(false)
         }
+      }
+    }
+  })
+
+  const inbox = reception.inbox
+  const unsubscribeReception = reception.subscribe({
+    changed: publish,
+    incoming: () => {
+      if (floatingState === 'idle' && floating.win?.isVisible() && replies.unlocked && replies.useChatHistory) {
+        void replies.openContacts(false, true)
       }
     }
   })
@@ -201,6 +196,14 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     const win = mainWindow()
     if (win && !win.isDestroyed()) win.webContents.send('assistant:menus', visible)
   }
+  ipcMain.handle('assistant:prompts', event => {
+    if (!isMain(event) || !replies.unlocked) return []
+    return promptList(config)
+  })
+  ipcMain.handle('assistant:savePrompt', (event, edit:PromptEdit) => {
+    if (!isMain(event) || !replies.unlocked) return null
+    return savePrompt(config,edit)
+  })
   ipcMain.handle('assistant:advancedMenus', (event, code) => {
     if (!isMain(event) || !replies.unlocked) return false
     if (code === undefined) return advancedFor === account()
@@ -277,7 +280,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
   function scheduleLearning() {
     clearTimeout(dueTimer)
     dueTimer = undefined
-    if (!learningTimer || !replies.unlocked || !replies.useChatHistory) return
+    if (!learningTimer || !reception.active || !replies.unlocked || !replies.useChatHistory) return
     const owner = account()
     if (!owner) return
     let next = Infinity
@@ -291,9 +294,9 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     dueTimer.unref()
   }
   async function checkLearning() {
-    if (!replies.unlocked || !replies.useChatHistory) return
+    if (!reception.active || chats.isAssistantConnected?.()===false || !replies.unlocked || !replies.useChatHistory) return
     const owner = account()
-    const valid = () => !!learningTimer && replies.unlocked && replies.useChatHistory && owner === account()
+    const valid = () => !!learningTimer && reception.active && replies.unlocked && replies.useChatHistory && owner === account()
     try {
       if (owner && await work.due(owner, valid) && valid()) {
         inbox.refreshMatches()
@@ -350,7 +353,10 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     if (!valid()) return null
     try {
       const updated = await clinic.change(account(), revision, change, valid)
-      if (updated) inbox.refreshMatches()
+      if (updated) {
+        if (change.action === 'autoDraft' || change.action === 'autoExpand') void reception.sync()
+        inbox.refreshMatches()
+      }
       return updated && valid() ? clinic.managementSnapshot(account()) : null
     } catch { return null } finally { refresh() }
   })
@@ -437,6 +443,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     if (isMain(event) && typeof locked === 'boolean') {
       if (locked) { setAdvanced(false); work.stop(); importer.cancel() }
       replies.setLocked(locked)
+      void reception.sync()
+      if (!locked) void checkLearning()
       refresh()
     }
   })
@@ -447,6 +455,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     inbox.stop()
     replies.cancel()
     const cleared = memory.clear(account)
+    void reception.sync()
     refresh()
     return cleared
   })
@@ -458,6 +467,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     if (from(event, onboardingWindow())) {
       // 在主窗口打开助手，保留配置向导和用户原有的聊天偏好。
       replies.setGeneralOnly(true)
+      void reception.sync()
       if (getState().configured) open()
       else openSettings()
       refresh()
@@ -480,6 +490,8 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       replies.reset()
       if (!enabled) work.stop()
       config.set('assistantUseChatHistory', enabled === true)
+      void reception.sync()
+      scheduleLearning()
       refresh()
     }
     return getState()
@@ -489,16 +501,18 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
     open, showFloating,
     connected() {
       replies.syncContacts(!!floating.win?.isVisible())
-      void inbox.sync()
+      void reception.start()
+      void checkLearning()
     },
     disconnect() {
       setAdvanced(false)
       work.stop()
-      inbox.stop()
+      reception.stop()
       replies.reset()
     },
     restore() {
       replies.setGeneralOnly(false)
+      void reception.start()
       if (!learningTimer) {
         learningTimer = setInterval(checkLearning, 60 * 1000)
         learningTimer.unref()
@@ -517,13 +531,15 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
         inbox.stop()
         importer.cancel()
         replies.reset()
+        void reception.sync()
         scheduleLearning()
         refresh()
       }
     },
     destroy() {
       work.stop()
-      inbox.stop()
+      unsubscribeReception()
+      reception.stop()
       importer.cancel()
       clearInterval(learningTimer)
       learningTimer = undefined
@@ -532,6 +548,7 @@ export function registerAssistant({ icon, config, chats, mainWindow, onboardingW
       powerMonitor.off('resume', checkLearning)
       powerMonitor.off('unlock-screen', checkLearning)
       replies.reset()
+      clinic.close()
       floating.win?.destroy()
     }
   }

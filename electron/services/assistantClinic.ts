@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { ClinicStore } from './assistantClinicStore'
 import { join } from 'node:path'
 import { defaultPreferences, importItemLimit, type AgentPreferences, type ClinicChange, type ClinicSettings, type LearningSchedule, type LearningStatus } from '../../shared/clinic'
 import { accountKey } from './assistantContextService'
@@ -10,72 +10,94 @@ import { containsIdentifier } from '../../shared/assistantPrivacy'
 export { validateKnowledge } from './assistantMaterials'
 export { countStyle } from './assistantLearning'
 
-type Agent = {
+export type Agent = {
   preferencesInitialized?: boolean
   work?: WorkData
   preferences: AgentPreferences; samples: Record<string, Sample>; learnedAt: number
   strategyAt?: number; rebuiltAt?: number; schedule?: LearningSchedule; autoDraft?: boolean; autoExpand?: boolean
 }
 export type Rule = { label:string; subject:string; since:number }
-type Data = Library & { schema:2; revision:number; agents:Record<string,Agent>; rules:Rule[] }
+export type ClinicData = Library & { schema:2; revision:number; agents:Record<string,Agent>; rules:Rule[] }
 export type Transaction = Library & {
   scope:string; revision:number; rules:Rule[]; agent:Agent & {work:WorkData}
 }
 
 // 所有资料共用一份，画像、样本决策和学习进度仍按工作号隔离。模型请求结束时再核对版本。
 export class AssistantClinic {
-  private file?:string
+  private database?:ClinicStore
+  private phraseCache?:Library['knowledge']
   private blocked = false
-  private data:Data = { schema:2, revision:0, agents:{}, rules:[], ...migrateLibrary([]) }
+  private data:ClinicData = { schema:2, revision:0, agents:{}, rules:[], ...migrateLibrary([]) }
   private lifecycle = new AbortController()
   merge?: (signal:AbortSignal)=>Merge|undefined
 
   constructor(dir?:string) {
     if (!dir) return
-    this.file = join(dir,'clinic.json')
     try {
       mkdirSync(dir,{recursive:true})
-      if (!existsSync(this.file)) return
-      const data = JSON.parse(readFileSync(this.file,'utf8'))
-      if (!Array.isArray(data.knowledge) || !data.agents || !Number.isInteger(data.revision)) throw new Error()
-      if (data.schema === 2) { this.data = data; return }
-      const agents: Record<string,Agent> = data.agents
-      const items = [...data.knowledge]
-      for (const agent of Object.values(agents)) {
-        const previous = agent.work as (WorkData & { pending?: Library['knowledge'] }) | undefined
-        const work = agent.work = emptyWork()
-        if (previous) {
-          work.last = previous.last || {}
-          work.style = previous.style
-          work.phraseBuckets = previous.phraseBuckets
-        }
-        work.preferences = {...emptyWork().preferences,...previous?.preferences}
-        if (agent.schedule?.enabled && !work.preferences.style.enabled) {
-          work.preferences.style = {enabled:true,time:'02:00',interval:agent.schedule.expressionDays}
-        }
-        if (previous?.pending) items.push(...previous.pending)
-        if (work.style) work.styleFrom = Math.max(0,Math.floor(work.style.time/1000)-work.style.days*86400)
-      }
-      this.commit({schema:2,revision:data.revision+1,rules:[],agents,...migrateLibrary(items)})
-    } catch { this.blocked = true }
+      this.database = new ClinicStore(join(dir,'clinic.sqlite'))
+      this.data = this.database.load(()=>this.legacy(join(dir,'clinic.json')))
+    } catch {
+      this.database?.close()
+      this.database = undefined
+      this.blocked = true
+    }
   }
 
-  private commit(data: Data) {
-    if (this.blocked) throw new Error('Clinic data unavailable')
-    if (this.file) {
-      const temp = this.file + '.' + randomUUID() + '.tmp'
-      try {
-        writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
-        renameSync(temp, this.file)
-      } finally {
-        if (existsSync(temp)) unlinkSync(temp)
-      }
+  private legacy(file:string):ClinicData {
+    if (!existsSync(file)) return this.data
+    const data = JSON.parse(readFileSync(file,'utf8'))
+    if (!Array.isArray(data.knowledge) || !data.agents || !Number.isInteger(data.revision)) throw new Error()
+    if (data.schema === 2) {
+      if (!Array.isArray(data.rules) || !Array.isArray(data.conflicts)) throw new Error('资料结构不完整')
+      return data
     }
+    if (data.schema !== undefined && data.schema !== 1) throw new Error('暂不支持该版本的资料')
+    const agents: Record<string,Agent> = data.agents
+    const items = [...data.knowledge]
+    for (const agent of Object.values(agents)) {
+      const previous = agent.work as (WorkData & { pending?: Library['knowledge'] }) | undefined
+      const work = agent.work = emptyWork()
+      if (previous) {
+        work.last = previous.last || {}
+        work.style = previous.style
+        work.phraseBuckets = previous.phraseBuckets
+      }
+      work.preferences = {...emptyWork().preferences,...previous?.preferences}
+      if (agent.schedule?.enabled && !work.preferences.style.enabled) {
+        work.preferences.style = {enabled:true,time:'02:00',interval:agent.schedule.expressionDays}
+      }
+      if (previous?.pending) items.push(...previous.pending)
+      if (work.style) work.styleFrom = Math.max(0,Math.floor(work.style.time/1000)-work.style.days*86400)
+    }
+    return {schema:2,revision:data.revision+1,rules:[],agents,...migrateLibrary(items)}
+  }
+
+  private commit(data: ClinicData) {
+    if (this.blocked) throw new Error('Clinic data unavailable')
+    this.database?.save(this.data,data)
+    this.phraseCache = undefined
     this.data = data
   }
 
+  phrases() {
+    if (this.blocked) return []
+    return this.phraseCache ??= this.database?.materials('常用话术') ?? this.data.knowledge.filter(k=>k.kind==='常用话术')
+  }
+
+  close() {
+    this.stop()
+    this.database?.close()
+    this.database = undefined
+    this.blocked = true
+  }
+
   private agent(scope: string): Agent {
-    const agent = this.data.agents[scope]
+    let agent = this.data.agents[scope]
+    if (!agent && this.database) {
+      const saved = this.database.agent(scope)
+      if (saved) this.data.agents[scope] = agent = saved
+    }
     if (agent?.preferencesInitialized) return agent
     // 旧账号仅补空白项。保存后的主动留空也属于个人选择。
     const prior = agent?.preferences
@@ -109,6 +131,7 @@ export class AssistantClinic {
 
 
   ruleCount() { return this.data.rules.length }
+  rules() { return this.data.rules.slice() }
 
   work(account:string) {
     if (!account || this.blocked) throw new Error('Missing work account')

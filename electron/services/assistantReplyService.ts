@@ -8,6 +8,7 @@ import { AssistantPickerCache, assistantTiming } from './assistantPicker'
 import type { PasteResult } from './assistantChatPaste'
 import type { IncomingDraft } from './assistantInbox'
 import type { AssistantMemory } from './assistantMemory'
+import { assistantPrompt } from '../prompts/catalog'
 import { AssistantError, readAssistantModel, streamReply } from './assistantStreamService'
 
 interface ReplyOutput {
@@ -293,11 +294,11 @@ export class AssistantReplyService {
         name: conversation ? [conversation.name, conversation.hint].filter(Boolean).join(' · ') : '通用回复', hasMemory: !!record,
         stage: conversation ? policy.stage : undefined, stageLocked: policy.stageLocked, warning: policy.warning
       }
-      const {style,stage,stageGuidance,directive,hospitalPolicy,knowledge,examples} = policy.input
+      const {style,stage,directive,hospitalPolicy,knowledge,examples} = policy.input
       const context = conversation ? JSON.stringify({
         style,
         historySummary: record?.summary, profile: record?.fields, nextDone: record?.nextDone, locked: record?.locked,
-        stage, stageGuidance, directive,
+        stage, stageGuidance: assistantPrompt(model.prompts,'stage/'+stage), directive,
         hospitalPolicy, knowledge, examples,
         now: new Date().toLocaleString('zh-CN'), recent: forModel(conversation.recent)
       }) : ''

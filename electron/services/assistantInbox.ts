@@ -23,7 +23,7 @@ type Entry = QueueMark & {
   reminded?: boolean
   backgroundFailed?: boolean
 }
-type Port = {
+export type InboxPort = {
   account: () => string
   phrases?: () => KnowledgeItem[]
   knownPeople?: (owner: string) => Map<string, ChatPerson> | undefined
@@ -105,7 +105,7 @@ export class AssistantInbox {
   private toast?: ReturnType<typeof setTimeout>
   private options: QueueOptions
 
-  constructor(private chats: AssistantChats, private port: Port) { this.options = port.options() }
+  constructor(private chats: AssistantChats, private port: InboxPort) { this.options = port.options() }
 
   private valid(epoch = this.epoch) {
     // 配置/自动拟稿变化由 sync 或 stop 切换 epoch，避免每个流式片段都重新读取模型凭据。
@@ -437,12 +437,17 @@ export class AssistantInbox {
     this.commit()
   }
 
+  // 收起或重建窗口只结束当前交互。不要重新排序、撤销或启动后台生成。
+  detach() {
+    this.delivery?.abort()
+    this.selected = undefined
+    ++this.interaction
+  }
+
   action(action: QueueAction, key?: string) {
     if (action === 'close') {
       if (key && (key !== this.selected || this.delivery)) return
-      this.delivery?.abort()
-      this.selected = undefined
-      ++this.interaction
+      this.detach()
     } else {
       if (!key || this.delivery || !this.valid()) return
       const item = this.entries.get(key)

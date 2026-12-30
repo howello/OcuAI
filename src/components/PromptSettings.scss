@@ -1,0 +1,49 @@
+.tab-content.prompt-settings {
+  max-width: 1050px;
+  container-type: inline-size;
+  color: var(--text-primary);
+  h2 { font-size: 20px; margin: 0 0 8px; }
+  p { color: var(--text-secondary); line-height: 1.6; font-size: 13px; margin: 0 0 14px; }
+  .prompt-workspace {
+    display: grid;
+    grid-template-columns: minmax(160px,26%) minmax(0,1fr);
+    gap: 20px;
+  }
+  aside, .prompt-editor { min-width: 0; display: flex; flex-direction: column; }
+  .prompt-search, textarea {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    color: var(--text-primary);
+    &:focus-within { outline: 2px solid var(--primary); }
+  }
+  .prompt-search {
+    display: flex; align-items: center; gap: 7px; padding: 9px;
+    input { outline: none; border: 0; min-width: 0; width: 100%; background: transparent; color: inherit; }
+  }
+  nav {
+    margin-top: 8px; padding-right: 4px;
+    overflow-y: auto; height: clamp(300px, 54vh, 690px);
+    h3 { font-size: 12px; margin: 14px 8px 6px; color: var(--text-tertiary); }
+    button {
+      cursor: pointer; background: transparent; border: 0; display:flex; align-items:center;
+      width: 100%; gap: 4px; justify-content: space-between; font-size: 13px;
+      text-align: left; border-radius: 8px; color: inherit; padding: 9px 8px;
+      &:hover { background:var(--bg-tertiary); }
+      &[aria-pressed=true] { color:var(--primary); background:color-mix(in srgb,var(--primary) 11%,transparent); }
+    }
+    small { font-size: 10px; flex-shrink:0; color:var(--primary); }
+  }
+  .prompt-editor {
+    label { font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+    textarea { padding: 14px; font: inherit; font-size: 14px; line-height: 1.75; flex: 1; min-height: 230px; resize: vertical; }
+  }
+  .prompt-status, .prompt-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .prompt-status { color: var(--text-secondary); font-size: 12px; justify-content: space-between; }
+  .prompt-actions > :first-child { margin-right: auto; }
+  @container (max-width: 550px) {
+    .prompt-workspace { grid-template-columns: minmax(0,1fr); gap:14px; }
+    nav { height: 132px; }
+    .prompt-editor textarea { min-height: 260px; }
+  }
+}

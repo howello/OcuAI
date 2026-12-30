@@ -10,6 +10,7 @@ export type WorkData = {
   errors: Partial<Record<WorkKind, string>>
   styleFrom?: number
   lastTokens?:string[]
+  boundary?: Partial<Record<WorkKind,string[]>>
   aiDefaults?:string
   customHabits?:boolean
   rebuild?: boolean
@@ -37,6 +38,7 @@ export function checkedPreferences(value: WorkPreferences): WorkPreferences {
 export async function workHistory(chats: AssistantChats, session: string, from: number, to: number, valid: () => boolean) {
   const rows = new Map<string, Message>()
   let offset = 0
+  let complete = false
   while (valid()) {
     const page = chats.getMessagesByOffsetStable
       ? await chats.getMessagesByOffsetStable(session, offset, 200)
@@ -50,6 +52,7 @@ export async function workHistory(chats: AssistantChats, session: string, from: 
       if (!Number.isFinite(time) || time > to) continue
       rows.set([time, m.sortSeq, m.localId].join('/'), m)
     }
+    complete = !reached && !page.hasMore && !!chats.getMessagesByOffsetStable
     if (reached || !page.hasMore || !chats.getMessagesByOffsetStable) break
     const next = page.nextOffset ?? offset + page.messages.length
     if (next <= offset || (offset > 0 && before === rows.size)) throw new Error('cursor')
@@ -57,5 +60,5 @@ export async function workHistory(chats: AssistantChats, session: string, from: 
   }
   if (!valid()) throw new Error('cancelled')
   const messages = [...rows.values()]
-  return { messages, rows: textMessages(messages, session, Infinity).sort(comparePosition) }
+  return { complete, messages, rows: textMessages(messages, session, Infinity).sort(comparePosition) }
 }

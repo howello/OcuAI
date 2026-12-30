@@ -1,3 +1,4 @@
+import { promptFor } from '../prompts/catalog'
 /**
  * insightService.ts
  *
@@ -50,15 +51,6 @@ const INSIGHT_NOTIFICATION_AVATAR_URL = './assets/insight/AI_Insight.png'
 const MIMO_FOOTPRINT_MIN_TOKENS = 4096
 const FOOTPRINT_API_TEMPERATURE = 0.2
 
-const DEFAULT_FOOTPRINT_SYSTEM_PROMPT = `你是“我的微信足迹”模块的总结器，只能根据用户提供的统计数据生成最终复盘文案。
-硬性输出规则：
-1. 只输出最终总结正文，不输出思考过程、步骤、标题、列表、JSON、Markdown、代码块、引号或字段名。
-2. 输出 2 句中文，总长度 60-160 字，最多 180 字。
-3. 第 1 句概括联络活跃度、回复情况或 @我情况；第 2 句给出一个当天/当前范围内可执行的沟通建议。
-4. 必须引用至少 2 个输入数字，例如人数、回复率、@我次数或群聊数。
-5. 数据为 0 时如实说明，不臆测具体聊天内容、关系、情绪、诊断或原因。
-6. 禁止出现“首先”“其次”“根据”“综上”“作为AI”“我认为”“以下是”等过程性表达。
-输出格式：直接输出两句自然中文。`
 
 /** 沉默天数阈值默认值 */
 const DEFAULT_SILENCE_DAYS = 3
@@ -210,17 +202,6 @@ function normalizeSessionIdList(value: unknown): string[] {
 function isMimoModel(apiBaseUrl: string, model: string): boolean {
   const target = `${apiBaseUrl} ${model}`.toLowerCase()
   return target.includes('mimo') || target.includes('xiaomi')
-}
-
-function buildFootprintSystemPrompt(customPrompt: string): string {
-  const custom = String(customPrompt || '').trim()
-  if (!custom || custom === DEFAULT_FOOTPRINT_SYSTEM_PROMPT) {
-    return DEFAULT_FOOTPRINT_SYSTEM_PROMPT
-  }
-  return `${DEFAULT_FOOTPRINT_SYSTEM_PROMPT}
-
-用户自定义补充要求如下，只能在不违反上述硬性输出规则时执行：
-${custom}`
 }
 
 function normalizeFootprintInsight(text: string): string {
@@ -568,7 +549,7 @@ class InsightService {
 
     try {
       const endpoint = buildApiUrl(apiBaseUrl, '/chat/completions')
-      const requestMessages = [{ role: 'user', content: '请回复"连接成功"四个字。' }]
+      const requestMessages = [{ role: 'user', content: promptFor(this.config, 'connection') }]
       insightDebugSection(
         'INFO',
         'AI 测试连接请求',
@@ -765,8 +746,7 @@ class InsightService {
         .join('\n')
       : '无'
 
-    const customPrompt = String(this.config.get('aiFootprintSystemPrompt') || '').trim()
-    const systemPrompt = buildFootprintSystemPrompt(customPrompt)
+    const systemPrompt = promptFor(this.config, 'footprint')
 
     const inboundPeople = Number(summary.private_inbound_people) || 0
     const repliedPeople = Number(summary.private_replied_people) || 0
@@ -775,13 +755,7 @@ class InsightService {
     const mentionCount = Number(summary.mention_count) || 0
     const mentionGroupCount = Number(summary.mention_group_count) || 0
 
-    const userPromptBase = `任务：基于下面的“我的微信足迹”统计生成最终总结正文。
-
-输出要求再强调一次：
-- 只输出 2 句中文自然语言，不要输出分析过程。
-- 不要输出 JSON / Markdown / 列表 / 标题 / 代码块。
-- 第 1 句做总体观察，第 2 句给一个可执行建议。
-- 必须引用至少 2 个统计数字。
+    const userPromptBase = `${promptFor(this.config, 'footprintTask')}
 
 统计范围：${rangeLabel}
 有聊天的人数：${inboundPeople}
@@ -795,9 +769,7 @@ class InsightService {
 ${topPrivateText}
 
 群聊@我重点：
-${topMentionText}
-
-现在直接输出最终总结正文：`
+${topMentionText}`
     const userPrompt = appendPromptCurrentTime(userPromptBase)
 
     try {
@@ -915,24 +887,7 @@ ${topMentionText}
     const beforeText = beforeMessages.length > 0 ? beforeMessages.map(formatLine).join('\n') : '无'
     const afterText = afterMessages.length > 0 ? afterMessages.map(formatLine).join('\n') : '无'
 
-    const DEFAULT_MESSAGE_INSIGHT_PROMPT = `你是一个克制、准确的聊天语义分析助手。你的任务是把用户选中的一句聊天消息做深度解析，帮助用户理解对方未明说的含义。
-
-严格要求：
-1. 必须且只能输出合法的纯 JSON。
-2. 禁止输出解释说明、前言后语，禁止使用 Markdown 或代码块。
-3. 不要编造上下文没有支持的信息；不确定时用谨慎表述。
-4. explicit_text 用自然中文说明这句话可能想表达的真实含义，80字以内。
-5. emotion、intent、topic 必须是短标签。
-
-JSON 输出格式：
-{
-  "explicit_text": "暗示转明示，80字以内",
-  "emotion": "2-6字情绪标签",
-  "intent": "2-8字意图标签",
-  "topic": "2-8字话题标签"
-}`
-    const customPrompt = String(this.config.get('aiMessageInsightSystemPrompt') || '').trim()
-    const systemPrompt = customPrompt || DEFAULT_MESSAGE_INSIGHT_PROMPT
+    const systemPrompt = promptFor(this.config, 'message')
     const userPromptBase = `会话：${displayName}
 目标发送者：${targetSenderName}
 目标消息时间：${this.formatInsightMessageTimestamp(targetCreateTime)}
@@ -946,7 +901,7 @@ ${beforeText}
 目标消息之后的上下文（${afterMessages.length} 条）：
 ${afterText}
 
-请分析目标消息，只输出指定 JSON。`
+${promptFor(this.config, 'messageTask')}`
     const userPrompt = appendPromptCurrentTime(userPromptBase)
     const endpoint = buildApiUrl(apiBaseUrl, '/chat/completions')
     const requestMessages = [
@@ -1589,17 +1544,8 @@ ${afterText}
     const profileContextSection = insightProfileService.getProfileContextSection(sessionId)
 
     // ── 默认 system prompt（稳定内容，有利于 provider 端 prompt cache 命中）────
-    const DEFAULT_SYSTEM_PROMPT = `你是用户的私人关系观察助手，名叫"见解"。你的任务是主动提供有价值的观察和建议。
 
-要求：
-1. 必须给出见解。基于聊天记录分析对方情绪、话题趋势、关系动态，或给出回复建议、聊天话题推荐。
-2. 控制在 80 字以内，直接、具体、一针见血。不要废话。
-3. 输出纯文本，不使用 Markdown。
-4. 只有在完全没有任何可说的内容时（比如对话只有一条"嗯"），才回复"SKIP"。绝大多数情况下你应该输出见解。`
-
-    // 优先使用用户自定义 prompt，为空则使用默认值
-    const customPrompt = (this.config.get('aiInsightSystemPrompt') as string) || ''
-    const systemPrompt = customPrompt.trim() || DEFAULT_SYSTEM_PROMPT
+    const systemPrompt = promptFor(this.config, 'insight')
 
     const userPromptBase = [
       triggerReason === 'silence' && silentDays
@@ -1609,7 +1555,7 @@ ${afterText}
       profileContextSection,
       momentsContextSection,
       socialContextSection,
-      '请给出你的见解（≤80字）：'
+      promptFor(this.config, 'insightTask')
     ].filter(Boolean).join('\n\n')
     const userPrompt = appendPromptCurrentTime(userPromptBase)
 

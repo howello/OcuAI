@@ -4,10 +4,12 @@ import type { AssistantClinic } from './assistantClinic'
 import { checkedPreferences } from './assistantWorkData'
 import { invalidateStyle, WorkTasks, type Valid, type WorkRequest } from './assistantWorkTasks'
 import { AssistantError } from './assistantStreamService'
+import { WorkBatch, RecentHistory } from './assistantWorkBatch'
 import { aggregate } from './assistantLearning'
 
 export class AssistantWork {
   private controller?:AbortController
+  private history = new RecentHistory()
   private owner = ''
   private status = ''
   private failure = false
@@ -17,6 +19,7 @@ export class AssistantWork {
 
   stop() {
     this.controller?.abort()
+    this.history.clear()
     this.controller = undefined
     this.status = this.owner = ''
     this.failure = false
@@ -33,20 +36,25 @@ export class AssistantWork {
   }
 
   async due(owner:string,valid:Valid,now=Date.now()) {
+    if (!valid() || this.priority() || this.controller) return false
+    if (this.owner!==owner) { this.stop(); this.owner=owner }
+    const {work} = this.clinic.work(owner)
+    const {preferences,last,errors} = work
+    const due = workKinds.filter(k=> (k!=='topics' || this.clinic.ruleCount()) && preferences[k].enabled &&
+      !errors[k] && nextDue(preferences[k],last[k],now)<=now)
+    if (!due.length) return false
+    const batch = new WorkBatch(now,this.chats,owner,due,work,this.clinic.rules(),this.history)
     let changed = false
-    for (const task of workKinds) {
+    for (const task of due) {
       if (!valid() || this.priority() || this.controller) break
-      if (task==='topics' && !this.clinic.ruleCount()) continue
-      const {preferences,last,errors} = this.clinic.work(owner).work
-      if (!preferences[task].enabled || errors[task] || nextDue(preferences[task],last[task],now)>now) continue
-      const result = await this.action(owner,{type:'run',task},valid,false)
+      const result = await this.action(owner,{type:'run',task},valid,false,batch)
       if (!valid() || !result) break
       changed = true
     }
     return changed
   }
 
-  async action(owner:string,action:WorkAction,allowed:Valid,manual=true):Promise<WorkView|null> {
+  async action(owner:string,action:WorkAction,allowed:Valid,manual=true,batch?:WorkBatch):Promise<WorkView|null> {
     if (!allowed()) return null
     if (this.owner!==owner || action.type==='stop') {this.stop(); this.owner=owner}
     if (action.type==='read' || action.type==='stop') return this.view(owner)
@@ -57,12 +65,13 @@ export class AssistantWork {
     const {work,samples,preferences} = tx.agent
     this.failure = false
     this.status = '处理中…'
-    const tasks = new WorkTasks(tx,owner,this.chats,this.clinic,this.ask,job.signal,valid,s=>{if(valid()) this.status=s})
+    const tasks = new WorkTasks(tx,owner,this.chats,this.clinic,this.ask,job.signal,valid,s=>{if(valid()) this.status=s},batch)
     const extras:Partial<WorkView> = {}
     let status = '', save = false
     try {
       if ('days' in action && ![0,7,30,60,90,180].includes(action.days)) throw new Error()
       if (action.type==='settings') {
+        this.history.clear()
         work.preferences = checkedPreferences(action.value)
         work.errors = {}
         save = true
@@ -102,6 +111,7 @@ export class AssistantWork {
             }
           }
           if (choice!=='collect') {
+            this.history.clear()
             invalidateStyle(tx)
             status = work.rebuild ? '配置已保存。原画像已停止使用，下次学习将按新规则重算。' : '样本配置已保存'
           }

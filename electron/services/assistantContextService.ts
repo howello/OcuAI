@@ -110,6 +110,17 @@ export async function fetchPeople(chats: AssistantChats, account: string, signal
   return listPeople(sessions, contacts, account)
 }
 
+// 定时任务仅在会话摘要、消息数量和最新时间都未改变时复用上轮扫描。
+export async function fetchWorkPeople(chats: AssistantChats, account:string, signal:AbortSignal) {
+  const {sessions,contacts} = await readDirectory(chats,account,signal)
+  const byId = new Map(sessions.map(s=>[s.username,s]))
+  return listPeople(sessions,contacts,account).map(person=>{
+    const s=byId.get(person.sessionId)!
+    const stamp=accountKey(JSON.stringify([s.lastTimestamp,s.messageCountHint,s.lastMsgType,s.lastMsgSender,s.summary]))
+    return {...person,stamp}
+  })
+}
+
 export function publicPerson({ key, name, hint, active, last }: ChatPerson): Person {
   return { key, name, hint, active, last }
 }

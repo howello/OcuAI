@@ -64,6 +64,8 @@ export interface FloatingAssistantBridge {
 }
 
 export interface AssistantBridge {
+  prompts():Promise<import('./assistantPrompts').PromptEntry[]>
+  savePrompt(edit:import('./assistantPrompts').PromptEdit):Promise<import('./assistantPrompts').PromptEntry|null>
   receptionStats(scope: string, from: string, to: string, force: boolean): Promise<import('./receptionStats').ReceptionStats | null>
   advancedMenus(code?: string): Promise<boolean>
   onMenusChange(callback: (visible: boolean) => void): () => void

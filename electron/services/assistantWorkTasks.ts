@@ -3,6 +3,7 @@ import { consultationStages, defaultPreferences, type KnowledgeItem, type Learni
 import { maskIdentifiers } from '../../shared/assistantPrivacy'
 import { accountKey, fetchPeople, type AssistantChats, type TextMessage } from './assistantContextService'
 import { addSample, aggregate, sampleToken, sentSamples } from './assistantLearning'
+import { sinceTask, type WorkBatch } from './assistantWorkBatch'
 import { workHistory, type PhraseBucket } from './assistantWorkData'
 import { subject, turns } from './assistantTopics'
 import { augment, material, similarity, upsert } from './assistantMaterials'
@@ -36,27 +37,33 @@ export function invalidateStyle(tx:Transaction) {
 }
 
 export class WorkTasks {
-  readonly now = Date.now()
+  readonly now: number
   private get work() { return this.tx.agent.work }
   constructor(readonly tx:Transaction, private owner:string, private chats:AssistantChats, private clinic:AssistantClinic,
-    private ask:WorkRequest, private signal:AbortSignal, private valid:Valid, private report:(s:string)=>void) {}
+    private ask:WorkRequest, private signal:AbortSignal, private valid:Valid, private report:(s:string)=>void, private batch?:WorkBatch) {
+    this.now = batch?.now ?? Date.now()
+  }
 
   private async call(purpose:keyof typeof workPrompts,payload:object) {
     if (!this.valid()) throw new Error('cancelled')
-    const value = parseResult(await this.ask(purpose,payload,this.signal))
+    const request = () => this.ask(purpose,payload,this.signal)
+    const value = parseResult(await (this.batch ? this.batch.once(purpose,payload,request) : request()))
     if (!this.valid()) throw new Error('cancelled')
     return value
   }
 
   // 排除名单只在客服学习时传入。其他整理任务和配置预览仍可看到这些私聊。
   private async each(from:number,visit:(key:string,name:string,data:Awaited<ReturnType<typeof workHistory>>,session:string)=>void,
-    skip:string[]=[],only?:string) {
-    const people = await fetchPeople(this.chats,this.owner,this.signal)
+    skip:string[]=[],only?:string,activeSince=from) {
+    const people = this.batch ? await this.batch.contacts(this.signal) : await fetchPeople(this.chats,this.owner,this.signal)
     for (const [i,p] of people.entries()) {
       if (!this.valid()) throw new Error('cancelled')
-      if (only && p.key!==only || skip.includes(p.key) || !only && p.last && seconds(p.last)<from) continue
+      if (only && p.key!==only || skip.includes(p.key) || !only && p.last && seconds(p.last)<activeSince) continue
       this.report('正在读取私聊 '+(i+1)+' / '+people.length)
-      visit(p.key,p.name,await workHistory(this.chats,p.sessionId,from,seconds(this.now),this.valid),p.sessionId)
+      const data = this.batch && 'stamp' in p && typeof p.stamp==='string' ? await this.batch.read({...p,stamp:p.stamp},from,this.valid)
+        : await workHistory(this.chats,p.sessionId,from,seconds(this.now),this.valid)
+      if (!this.valid()) throw new Error('cancelled')
+      visit(p.key,p.name,data,p.sessionId)
     }
   }
 
@@ -79,7 +86,7 @@ export class WorkTasks {
     const days = work.preferences.days
     const reset = manual || work.rebuild || !work.style
     const base = manual ? start(days,this.now) : work.styleFrom ?? start(days,this.now)
-    const since = reset ? base : seconds(work.last.style || work.style!.time)
+    const since = sinceTask('style',work,this.tx.rules,this.now,manual)
     const previous = reset ? undefined : work.style
     const boundary = new Set(reset ? [] : work.lastTokens)
     const nextTokens = new Set(since===seconds(this.now) ? boundary : [])
@@ -127,7 +134,7 @@ export class WorkTasks {
     return selected.length ? '已学习 '+selected.length+' 条实发回复' : reset ? '所选范围没有可学习的实发回复' : '暂无新增回复'
   }
 
-  async rounds(from:number,only?:string,includeHandled=false) {
+  async rounds(from:number,only?:string,includeHandled=false,activeSince=from) {
     const result:MarkedTurn[] = []
     const handled = new Set(includeHandled ? [] : [...(this.work.ignored||[]), ...(this.work.processed||[])])
     await this.each(from,(key,name,{messages,rows},session)=>{
@@ -144,7 +151,7 @@ export class WorkTasks {
         result.push({key,name,id,label:subject(questions,[]),time:replies.at(-1)!.time,
           rows:[...questions,...replies].map(toView),before:rows.slice(Math.max(0,index-4),index).map(toView),after:rows.slice(end,end+4).map(toView)})
       }
-    },[],only)
+    },[],only,activeSince)
     return result.sort((a,b)=>b.time-a.time)
   }
 
@@ -227,13 +234,20 @@ export class WorkTasks {
   }
 
   async run(kind:WorkKind,manual:boolean) {
-    const last = this.work.last[kind]
     if (kind==='style') return this.learn(manual)
-    const from = last ? seconds(last) : start(30,this.now)
+    const from = sinceTask(kind,this.work,this.tx.rules,this.now)
     if (kind==='phrases') return this.phrases(from)
     if (kind==='topics' && !this.tx.rules.length) return '还没有同类问答规则'
-    const since = kind==='topics'?seconds(Math.max(last||0,Math.min(...this.tx.rules.map(r=>r.since)))):from
-    const rounds = (await this.rounds(Math.max(0,since-7*86400),undefined,kind==='knowledge')).filter(t=>t.time>=since)
+    const cursor = this.work.boundary ??= {}
+    const previous = new Set(cursor[kind] ?? [])
+    const edge = new Set(from===seconds(this.now)?previous:[])
+    const rounds = (await this.rounds(Math.max(0,from-7*86400),undefined,kind==='knowledge',from)).filter(t=>{
+      if (t.time<from) return false
+      const token = accountKey(t.id+JSON.stringify(t.rows))
+      if (t.time===seconds(this.now)) edge.add(token)
+      return t.time!==from || !previous.has(token)
+    })
+    cursor[kind]=[...edge]
     let count = 0
     if (kind==='topics') {
       for (const turn of rounds.reverse()) {

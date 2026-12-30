@@ -1,6 +1,7 @@
 const { execFileSync } = require('child_process')
 const { existsSync, readdirSync, rmSync, statSync } = require('fs')
 const { join } = require('path')
+const { removeReportDestinations } = require('./remove-report-destinations.cjs')
 
 const WCDB_FRAMEWORK_ID = '@rpath/WCDB.framework/Versions/2.1.15/WCDB'
 const WCDB_DYLIB_ID = '@loader_path/libWCDB.dylib'
@@ -41,11 +42,13 @@ function patchWcdbDylib(dylibPath) {
 }
 
 module.exports = async function afterPack(context) {
-  if (context.electronPlatformName !== 'darwin') {
-    return
-  }
+  const mac = context.electronPlatformName === 'darwin'
+  const resourcesDir = mac
+    ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
+    : join(context.appOutDir, 'resources')
+  removeReportDestinations(join(resourcesDir, 'resources', 'wcdb'))
+  if (!mac) return
 
-  const resourcesDir = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
   const dylibs = walk(resourcesDir)
 
   for (const dylibPath of dylibs) {

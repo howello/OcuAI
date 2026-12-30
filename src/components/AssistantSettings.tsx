@@ -2,15 +2,17 @@ import { useState } from 'react'
 import type { AssistantState } from '../../shared/assistant'
 import { useAssistantState } from './useAssistantState'
 
+import { PromptSettings } from './PromptSettings'
 import { AssistantWorkPanel } from './AssistantWorkPanel'
 import { QueueSettings, type ReplyTab } from './QueueSettings'
 
 type Props = { onOpenModel: () => void }
 
-export function AssistantSettings({ onOpenModel, tab }: Props & { tab: ReplyTab }) {
+export function AssistantSettings({ onOpenModel, tab, initialPrompt }: Props & { tab: ReplyTab; initialPrompt?:string }) {
   const state = useAssistantState()
   if (!state) return <p role="status">{state === null ? '读取回复助手设置失败，请重新打开设置。' : '正在载入…'}</p>
   if (!state.unlocked) return <p>请先在主窗口解锁。</p>
+  if (tab === 'replyPrompts') return <PromptSettings initial={initialPrompt}/>
   if (tab === 'replyLearning') return <div className="tab-content assistant-settings">
     <AssistantWorkPanel key={state.accountScope} state={state} mode="settings"/>
   </div>

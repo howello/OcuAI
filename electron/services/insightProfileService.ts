@@ -1,3 +1,4 @@
+import { promptFor } from '../prompts/catalog'
 import fs from 'fs'
 import path from 'path'
 import https from 'https'
@@ -923,15 +924,7 @@ class InsightProfileService {
     material: PreparedMonthMaterial,
     signal?: AbortSignal
   ): Promise<string> {
-    const systemPrompt = `你是一个克制、细致的长期关系画像分析助手。你只根据给定聊天材料分析，不做诊断，不给道德评判，不编造事实。你的目标是从一个自然月的聊天中提炼这个人的沟通风格、情绪模式、关系需求、关注主题、互动节奏，以及与“我”的关系变化线索。
-
-要求：
-1. 输出中文纯文本，不使用 Markdown。
-2. 控制在 400-600 字。
-3. 必须区分“有证据支持的观察”和“不确定但可留意的倾向”。
-4. 不要逐条复述聊天记录，要提炼稳定模式和本月变化。
-5. 对敏感内容使用概括，不输出隐私细节。
-6. 如果材料经过压缩或抽样，明确保持谨慎，不把局部片段当成全部事实。`
+    const systemPrompt = promptFor(this.config, 'monthly')
 
     const userPrompt = appendPromptCurrentTime(`对象：${displayName}
 月份：${monthLabel}
@@ -942,7 +935,7 @@ class InsightProfileService {
 本月聊天材料：
 ${material.text}
 
-请输出本月画像总结，覆盖：沟通风格、情绪与压力线索、关注主题、与我的互动模式、本月关系变化、后续相处建议。`)
+${promptFor(this.config, 'monthlyTask')}`)
 
     return callProfileApiWithRetry(
       config,
@@ -963,15 +956,7 @@ ${material.text}
     monthlySummaries: MonthSummary[],
     signal?: AbortSignal
   ): Promise<string> {
-    const systemPrompt = `你是用户的私人关系画像整理助手。你需要把最近 12 个自然月的月度画像总结合成为一份长期 AI 画像。你只能基于月度总结和空月信息判断，不编造缺失月份内容。
-
-要求：
-1. 输出中文纯文本，不使用 Markdown。
-2. 控制在 900-1400 字。
-3. 画像要稳定、克制、可用于后续 AI 见解上下文。
-4. 优先总结长期模式，其次指出近三个月变化。
-5. 给出与这个人互动时最值得注意的 3-5 条原则。
-6. 不做医学、法律、心理诊断；避免贴标签式结论。`
+    const systemPrompt = promptFor(this.config, 'relationship')
 
     const summaryText = monthlySummaries
       .map((item) => `【${item.month}】消息数：${item.messageCount}；材料${item.compressed ? '已压缩抽样' : '未压缩'}\n${item.summary}`)
@@ -984,7 +969,7 @@ ${material.text}
 月度总结：
 ${summaryText}
 
-请生成完整 AI 画像，结构包含：整体印象、沟通风格、情绪/压力模式、核心关注、关系互动模式、最近变化、相处建议、后续 AI 见解使用注意事项。`)
+${promptFor(this.config, 'relationshipTask')}`)
 
     return callProfileApiWithRetry(
       config,
